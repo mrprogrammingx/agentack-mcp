@@ -25,9 +25,12 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # --- Final stage: Python and the venv only. No uv, no source tree, no caches. ---
 FROM python:3.12-slim
 
+# /data is owned by the runtime user, so a fresh named volume mounted there copies that
+# ownership on first use (the SQLite database for OAuth lives there).
 RUN groupadd --gid 10001 agentpages \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
-        --shell /usr/sbin/nologin agentpages
+        --shell /usr/sbin/nologin agentpages \
+    && mkdir -p /data && chown 10001:10001 /data
 
 COPY --from=builder /app/.venv /app/.venv
 
