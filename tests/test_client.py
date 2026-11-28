@@ -62,13 +62,15 @@ def test_create_site_non_json_error():
         asyncio.run(client().create_site(FILES))
 
     assert info.value.code == "http_502"
+    assert f"POST {API_URL}/v1/sites" in info.value.message
+    assert f"AGENTPAGES_API_URL ({API_URL})" in info.value.message
 
 
 @respx.mock
 def test_create_site_timeout():
     respx.post(f"{API_URL}/v1/sites").mock(side_effect=httpx.ReadTimeout("timed out"))
 
-    with pytest.raises(AgentPagesNetworkError, match="timeout"):
+    with pytest.raises(AgentPagesNetworkError, match=f"timeout: .*{API_URL}"):
         asyncio.run(client().create_site(FILES))
 
 
@@ -76,7 +78,7 @@ def test_create_site_timeout():
 def test_create_site_connection_error():
     respx.post(f"{API_URL}/v1/sites").mock(side_effect=httpx.ConnectError("refused"))
 
-    with pytest.raises(AgentPagesNetworkError, match="could not reach"):
+    with pytest.raises(AgentPagesNetworkError, match=f"could not reach .*{API_URL}"):
         asyncio.run(client().create_site(FILES))
 
 

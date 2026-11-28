@@ -92,17 +92,20 @@ class AgentPagesClient:
         if response.status_code == 201:
             body = response.json()
             return Site(id=body["id"], slug=body["slug"], url=body["url"], version=body["version"])
-        raise _api_error(response)
+        raise _api_error(response, self.api_url)
 
 
-def _api_error(response: httpx.Response) -> AgentPagesAPIError:
+def _api_error(response: httpx.Response, api_url: str) -> AgentPagesAPIError:
     try:
         error = response.json()["error"]
         return AgentPagesAPIError(str(error["code"]), str(error["message"]), response.status_code)
     except (ValueError, KeyError, TypeError):
-        # Not an AgentPages error body (e.g. a proxy page). Report the status only.
+        # Not an AgentPages error body (e.g. a proxy page or another app on that port):
+        # name the URL tried, since a wrong AGENTPAGES_API_URL is the usual cause.
         return AgentPagesAPIError(
             f"http_{response.status_code}",
-            f"unexpected response from AgentPages API ({response.reason_phrase or 'no reason'})",
+            f"unexpected response from {response.request.method} {response.request.url} "
+            f"({response.reason_phrase or 'no reason'}); is AGENTPAGES_API_URL ({api_url}) "
+            "the AgentPages API base URL?",
             response.status_code,
         )
