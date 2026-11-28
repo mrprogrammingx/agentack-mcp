@@ -1,0 +1,108 @@
+"""A thin HTTP client for the AgentPages API.
+
+This module has no MCP code, so it can be reused and tested on its own. It does no
+validation of its own: the AgentPages API is the single source of truth for what a
+valid site is, and its errors are passed through as `AgentPagesAPIError`.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+DEFAULT_TIMEOUT = 30.0
+
+API_URL_ENV = "AGENTPAGES_API_URL"
+API_KEY_ENV = "AGENTPAGES_API_KEY"
+
+
+class AgentPagesError(Exception):
+    """Base class for every error this client raises."""
+
+
+class ConfigError(AgentPagesError):
+    """A required environment variable is missing."""
+
+
+class AgentPagesAPIError(AgentPagesError):
+    """The API answered with an error body: `{"error": {"code": ..., "message": ...}}`."""
+
+    def __init__(self, code: str, message: str, status_code: int) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+        self.status_code = status_code
+
+
+class AgentPagesNetworkError(AgentPagesError):
+    """The API could not be reached, or did not answer in time."""
+
+
+@dataclass(frozen=True)
+class Site:
+    id: str
+    slug: str
+    url: str
+    version: int
+
+
+@dataclass(frozen=True)
+class AgentPagesClient:
+    api_url: str
+    api_key: str
+    timeout: float = DEFAULT_TIMEOUT
+
+    def __repr__(self) -> str:  # never show the key, even in a traceback
+        return f"AgentPagesClient(api_url={self.api_url!r}, api_key='***', timeout={self.timeout!r})"
+
+    @classmethod
+    def from_env(cls, timeout: float = DEFAULT_TIMEOUT) -> AgentPagesClient:
+        """Build a client from AGENTPAGES_API_URL and AGENTPAGES_API_KEY."""
+        api_url = os.environ.get(API_URL_ENV, "").strip()
+        api_key = os.environ.get(API_KEY_ENV, "").strip()
+        missing = [name for name, value in ((API_URL_ENV, api_url), (API_KEY_ENV, api_key)) if not value]
+        if missing:
+            raise ConfigError(
+                f"missing environment variable(s): {', '.join(missing)}. "
+                "Set them in the MCP server's configuration and restart it."
+            )
+        return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout)
+
+    async def create_site(self, files: list[dict[str, Any]]) -> Site:
+        """POST /v1/sites with the given files and return the new site."""
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as http:
+                response = await http.post(
+                    f"{self.api_url}/v1/sites",
+                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    json={"files": files},
+                )
+        except httpx.TimeoutException as exc:
+            raise AgentPagesNetworkError(
+                f"timeout: AgentPages API at {self.api_url} did not answer within {self.timeout:g} s"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise AgentPagesNetworkError(
+                f"network_error: could not reach AgentPages API at {self.api_url} ({type(exc).__name__})"
+            ) from exc
+
+        if response.status_code == 201:
+            body = response.json()
+            return Site(id=body["id"], slug=body["slug"], url=body["url"], version=body["version"])
+        raise _api_error(response)
+
+
+def _api_error(response: httpx.Response) -> AgentPagesAPIError:
+    try:
+        error = response.json()["error"]
+        return AgentPagesAPIError(str(error["code"]), str(error["message"]), response.status_code)
+    except (ValueError, KeyError, TypeError):
+        # Not an AgentPages error body (e.g. a proxy page). Report the status only.
+        return AgentPagesAPIError(
+            f"http_{response.status_code}",
+            f"unexpected response from AgentPages API ({response.reason_phrase or 'no reason'})",
+            response.status_code,
+        )
