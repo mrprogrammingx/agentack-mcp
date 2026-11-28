@@ -11,12 +11,13 @@ import os
 from collections.abc import Mapping
 
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.server.transport_security import TransportSecuritySettings
+from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, Field
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agentpages_mcp.client import API_KEY_ENV, API_URL_ENV, AgentPagesClient, AgentPagesError
 
@@ -116,26 +117,75 @@ async def healthz(request: Request) -> Response:
     return PlainTextResponse("ok")
 
 
+MCP_PATH = "/mcp"
+_LOCALHOST = ("127.0.0.1", "localhost", "::1")
+
+
+class _NoGetStream:
+    """Answer GET/HEAD on the MCP endpoint with 405 instead of opening an SSE stream.
+
+    In stateless mode the server never sends messages of its own, so the optional GET
+    stream would only hold a connection open until a proxy timeout: a crawler or agent
+    following the URL from llms.txt would hang, and each one ties up the container. The
+    MCP spec allows 405 here, and clients then carry on with POST. The Host/Origin check
+    runs first, with the same settings as the SDK's, so a wrong host still gets 421.
+    """
+
+    def __init__(self, app: ASGIApp, security: TransportSecurityMiddleware) -> None:
+        self.app = app
+        self.security = security
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] == "http"
+            and scope["method"] in ("GET", "HEAD")
+            and scope["path"].rstrip("/") == MCP_PATH
+        ):
+            response = await self.security.validate_request(Request(scope))
+            if response is None:
+                response = PlainTextResponse(
+                    "This is an MCP endpoint (Streamable HTTP): add this URL to an MCP client, which "
+                    "sends POST requests. See https://github.com/mrprogrammingx/agentpages-mcp\n",
+                    status_code=405,
+                    headers={"Allow": "POST"},
+                )
+            await response(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 def http_app(allowed_hosts: list[str] | None = None, bind_host: str = "127.0.0.1") -> Starlette:
     """The Streamable HTTP app, served at /mcp. Stateless: every request stands alone.
 
-    With `allowed_hosts`, only those Host headers are accepted. Without it, the SDK accepts
-    only localhost Host headers when bound to localhost, and any Host otherwise.
+    With `allowed_hosts`, only those Host headers are accepted. Without it, only localhost
+    Host headers are accepted when bound to localhost (the SDK's default), and any Host
+    otherwise. GET on /mcp answers 405 (see `_NoGetStream`).
     """
-    security = None
     if allowed_hosts:
         security = TransportSecuritySettings(
             enable_dns_rebinding_protection=True,
             allowed_hosts=allowed_hosts,
             allowed_origins=[f"https://{h}" for h in allowed_hosts] + [f"http://{h}" for h in allowed_hosts],
         )
-    return mcp.streamable_http_app(
+    elif bind_host in _LOCALHOST:
+        # The SDK's own default for a localhost bind, spelled out so _NoGetStream checks the same.
+        security = TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+            allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+        )
+    else:
+        security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
+    app = mcp.streamable_http_app(
+        streamable_http_path=MCP_PATH,
         stateless_http=True,
         json_response=True,
         max_request_body_size=MAX_HTTP_BODY_BYTES,
         transport_security=security,
         host=bind_host,
     )
+    app.add_middleware(_NoGetStream, security=TransportSecurityMiddleware(security))
+    return app
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -166,3 +166,48 @@ def test_http_mode_starts_uvicorn_with_allowed_hosts(monkeypatch):
     assert started["host"] == "0.0.0.0" and started["port"] == 9999
     tools, _, _ = call({}, app=started["app"], host="mcp.example.com")
     assert [t.name for t in tools.tools] == ["create_website"]
+
+
+def _plain(method: str, path: str = "/mcp", app=None):
+    """One plain HTTP request (not MCP), failing instead of hanging after 2 seconds."""
+    import anyio
+
+    app = app or http_app(bind_host="0.0.0.0")
+
+    async def run():
+        async with app.router.lifespan_context(app):
+            transport = httpx2.ASGITransport(app=app)
+            async with httpx2.AsyncClient(transport=transport, base_url="http://mcp.test") as http:
+                with anyio.fail_after(2):
+                    return await http.request(method, path, headers={"Accept": "text/event-stream"})
+
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("path", ["/mcp", "/mcp/"])
+def test_get_on_the_endpoint_answers_405_instead_of_holding_a_stream(path):
+    # Stateless mode never sends server-initiated messages, so the optional GET stream
+    # would only hold a connection open (a crawler following the URL would hang).
+    response = _plain("GET", path)
+
+    assert response.status_code == 405
+    assert response.headers["allow"] == "POST"
+    assert "MCP endpoint" in response.text
+
+
+def test_head_on_the_endpoint_answers_405():
+    response = _plain("HEAD")
+
+    assert response.status_code == 405 and response.headers["allow"] == "POST"
+
+
+def test_get_405_still_respects_allowed_hosts():
+    response = _plain("GET", app=http_app(["mcp.example.com"], bind_host="0.0.0.0"))
+
+    assert response.status_code == 421
+
+
+def test_get_405_respects_the_localhost_default():
+    app = http_app(bind_host="127.0.0.1")
+
+    assert _plain("GET", app=app).status_code == 421  # Host mcp.test is not localhost
