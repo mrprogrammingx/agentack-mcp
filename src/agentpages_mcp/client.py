@@ -71,6 +71,14 @@ class AgentPagesClient:
             )
         return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout)
 
+    @classmethod
+    def from_env_with_key(cls, api_key: str, timeout: float = DEFAULT_TIMEOUT) -> AgentPagesClient:
+        """Build a client from AGENTPAGES_API_URL and a key supplied by the caller (not the environment)."""
+        api_url = os.environ.get(API_URL_ENV, "").strip()
+        if not api_url:
+            raise ConfigError(f"the server is misconfigured: {API_URL_ENV} is not set.")
+        return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout)
+
     async def create_site(self, files: list[dict[str, Any]]) -> Site:
         """POST /v1/sites with the given files and return the new site."""
         try:
