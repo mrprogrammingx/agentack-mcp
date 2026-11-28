@@ -1,0 +1,43 @@
+# Hosted agentpages-mcp (HTTP mode), next to an AgentPages deployment.
+# It joins AgentPages' network as an external network, so the AgentPages compose files stay
+# unchanged: it calls the API at http://api:8000, and cloudflared reaches it at
+# agentpages-mcp:8080. Nothing is published on the host unless an override adds a port.
+#
+# Settings come from .env next to this file (see .env.example). There is no API key here:
+# every caller sends their own AgentPages key as an Authorization: Bearer header.
+name: agentpages-mcp
+
+services:
+  agentpages-mcp:
+    build: .
+    image: agentpages-mcp:local
+    init: true # tini as PID 1 reaps zombies and forwards signals to uvicorn.
+    restart: unless-stopped
+    read_only: true # Immutable root filesystem; the server writes no files.
+    tmpfs: [/tmp]
+    cap_drop: [ALL] # Port 8080 needs no Linux capabilities.
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m # A 6 MiB request body plus parsing fits well inside this.
+    memswap_limit: 256m
+    pids_limit: 64
+    environment: # Explicit settings only, no env_file.
+      # Its own variable name, so a stdio-mode AGENTPAGES_API_URL in .env never leaks in here.
+      AGENTPAGES_API_URL: ${AGENTPAGES_INTERNAL_API_URL:-http://api:8000}
+      # Host headers accepted at /mcp, comma-separated: the public hostname behind the tunnel.
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:?set MCP_ALLOWED_HOSTS in .env to the public hostname}
+    networks: [agentpages_net]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+networks:
+  agentpages_net:
+    external: true # Created by the AgentPages compose project; start AgentPages first.

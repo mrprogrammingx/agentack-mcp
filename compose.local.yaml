@@ -1,0 +1,6 @@
+# Local testing only: publish the MCP server on 127.0.0.1:8080 and accept localhost Host headers.
+#   MCP_LOCAL_PORT=8080 MCP_ALLOWED_HOSTS='localhost:*,127.0.0.1:*' docker compose -f compose.yaml -f compose.local.yaml up -d --build
+services:
+  agentpages-mcp:
+    ports:
+      - "127.0.0.1:${MCP_LOCAL_PORT:-8080}:8080"
