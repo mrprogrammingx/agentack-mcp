@@ -1,25 +1,47 @@
 """MCP server with one tool, `create_website`, that publishes through AgentPages.
 
 stdio (default): one local user; the key comes from AGENTPAGES_API_KEY.
---http: a hosted server at /mcp; each caller sends their own key as a Bearer header.
+--http: a hosted server at /mcp. Each caller sends their own AgentPages key as a Bearer
+header, or, when OAuth is configured (MCP_PUBLIC_URL and friends), signs in with an email
+magic link and sends an OAuth access token instead.
 """
 
 from __future__ import annotations
 
 import argparse
+import copy
+import logging
+import logging.config
 import os
-from collections.abc import Mapping
+import sys
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
 
+from mcp.server.auth.handlers.metadata import ProtectedResourceMetadataHandler
+from mcp.server.auth.routes import cors_middleware
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent
 from pydantic import BaseModel, Field
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, Response
+from mcp.shared.auth import ProtectedResourceMetadata
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from agentpages_mcp import config as oauth_config
 from agentpages_mcp.client import API_KEY_ENV, API_URL_ENV, AgentPagesClient, AgentPagesError
+from agentpages_mcp.config import ConfigError, OAuthConfig, load_oauth_config
+from agentpages_mcp.crypto import Crypto
+from agentpages_mcp.mail import ConsoleMailer, Mailer, ResendMailer
+from agentpages_mcp.oauth import RAW_KEY_PREFIX, SCOPE, AgentPagesOAuthProvider
+from agentpages_mcp.signin import SignIn, client_ip, normalize_email
+from agentpages_mcp.store import Store
+
+logger = logging.getLogger("agentpages_mcp")
 
 CREATE_WEBSITE_DESCRIPTION = """\
 Publish a static website on AgentPages and return its public URL.
@@ -53,11 +75,14 @@ class SiteFile(BaseModel):
     encoding: str = Field(default="utf8", description='"utf8" for text files, "base64" for binary files.')
 
 
-mcp = MCPServer(name="agentpages")
-
 # HTTP mode: the MCP request body carries the whole site, so allow a little more than the
 # API's own 5 MiB limit and let the API answer payload_too_large itself.
 MAX_HTTP_BODY_BYTES = 6 * 1024 * 1024
+UNAUTHORIZED_RAW = (
+    "unauthorized: send your AgentPages API key as an 'Authorization: Bearer <key>' header "
+    "in your MCP client's configuration for this server."
+)
+UNAUTHORIZED_OAUTH = "unauthorized: your sign-in has expired. Disconnect AgentPages in your app and connect it again."
 
 
 def _bearer_key(headers: Mapping[str, str]) -> str | None:
@@ -68,53 +93,83 @@ def _bearer_key(headers: Mapping[str, str]) -> str | None:
     return token.strip() or None
 
 
-def _redact(text: str, key: str | None) -> str:
-    """Belt and braces: the key must never reach tool output, whatever an error says."""
-    return text.replace(key, "***") if key else text
+def _redact(text: str, *secrets: str | None) -> str:
+    """Belt and braces: keys and tokens must never reach tool output, whatever an error says."""
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return text
 
 
-def _result(text: str, *, is_error: bool = False, key: str | None = None) -> CallToolResult:
+def _result(text: str, *, is_error: bool = False, key: str | None = None, token: str | None = None) -> CallToolResult:
     # Returned directly (not raised as ToolError) so the model sees exactly
     # "<code>: <message>", without the SDK's "Error executing tool ..." prefix.
-    return CallToolResult(content=[TextContent(type="text", text=_redact(text, key))], is_error=is_error)
+    return CallToolResult(content=[TextContent(type="text", text=_redact(text, key, token))], is_error=is_error)
 
 
-@mcp.tool(description=CREATE_WEBSITE_DESCRIPTION)
-async def create_website(files: list[SiteFile], ctx: Context) -> CallToolResult:
-    headers = ctx.headers
-    if headers is None:
-        # stdio: one local user, key from the environment.
-        key = os.environ.get(API_KEY_ENV, "").strip() or None
-        make_client = AgentPagesClient.from_env
-    else:
-        # HTTP: many users. The key comes only from this request, never from the environment,
-        # so nobody can publish with someone else's key.
-        key = _bearer_key(headers)
-        if key is None:
-            return _result(
-                "unauthorized: send your AgentPages API key as an 'Authorization: Bearer <key>' header "
-                "in your MCP client's configuration for this server.",
-                is_error=True,
-            )
-        make_client = lambda: AgentPagesClient.from_env_with_key(key)  # noqa: E731
-    if not files:
-        return _result("files must be a non-empty list; include at least index.html.", is_error=True, key=key)
-    try:
-        site = await make_client().create_site([f.model_dump() for f in files])
-    except AgentPagesError as exc:
-        return _result(str(exc), is_error=True, key=key)
-    return _result(
-        f"Published: {site.url}\n"
-        f"id: {site.id}\n"
-        f"slug: {site.slug}\n"
-        f"version: {site.version}",
-        key=key,
-    )
+def build_server(provider: AgentPagesOAuthProvider | None = None) -> MCPServer:
+    """The MCP server. With a provider, it is also an OAuth authorization server (the SDK's
+    built-in auth) and /mcp requires a Bearer: an OAuth access token or a raw AgentPages key."""
+    auth = None
+    if provider is not None:
+        auth = AuthSettings(
+            # Plain strings: AuthSettings keeps a path-less issuer exactly (no trailing slash).
+            issuer_url=provider.config.public_url,  # type: ignore[arg-type]
+            resource_server_url=provider.config.resource_url,  # type: ignore[arg-type]
+            validate_token_resource=True,
+            client_registration_options=ClientRegistrationOptions(enabled=True, default_scopes=[SCOPE]),
+            revocation_options=RevocationOptions(enabled=True),
+        )
+    server = MCPServer(name="agentpages", auth=auth, auth_server_provider=provider)
+
+    @server.tool(description=CREATE_WEBSITE_DESCRIPTION)
+    async def create_website(files: list[SiteFile], ctx: Context) -> CallToolResult:
+        headers = ctx.headers
+        token = None
+        if headers is None:
+            # stdio: one local user, key from the environment.
+            key = os.environ.get(API_KEY_ENV, "").strip() or None
+            make_client = AgentPagesClient.from_env
+        else:
+            # HTTP: many users. The key comes only from this request, never from the environment,
+            # so nobody can publish with someone else's key.
+            bearer = _bearer_key(headers)
+            if bearer is None:
+                return _result(UNAUTHORIZED_RAW, is_error=True)
+            if provider is not None and not bearer.startswith(RAW_KEY_PREFIX):
+                # An OAuth access token (the auth middleware already checked it): publish with
+                # the signed-in account's own AgentPages key.
+                token = bearer
+                access = await provider.load_access_token(bearer)
+                key = provider.agentpages_key(access.account_id) if access and access.account_id is not None else None
+                if key is None:
+                    return _result(UNAUTHORIZED_OAUTH, is_error=True, token=token)
+            else:
+                key = bearer
+            make_client = lambda: AgentPagesClient.from_env_with_key(key)  # noqa: E731
+        if not files:
+            return _result("files must be a non-empty list; include at least index.html.", is_error=True, key=key, token=token)
+        try:
+            site = await make_client().create_site([f.model_dump() for f in files])
+        except AgentPagesError as exc:
+            return _result(str(exc), is_error=True, key=key, token=token)
+        return _result(
+            f"Published: {site.url}\n"
+            f"id: {site.id}\n"
+            f"slug: {site.slug}\n"
+            f"version: {site.version}",
+            key=key,
+            token=token,
+        )
+
+    @server.custom_route("/healthz", methods=["GET"])
+    async def healthz(request: Request) -> Response:
+        return PlainTextResponse("ok")
+
+    return server
 
 
-@mcp.custom_route("/healthz", methods=["GET"])
-async def healthz(request: Request) -> Response:
-    return PlainTextResponse("ok")
+mcp = build_server()
 
 
 MCP_PATH = "/mcp"
@@ -154,29 +209,80 @@ class _NoGetStream:
         await self.app(scope, receive, send)
 
 
-def http_app(allowed_hosts: list[str] | None = None, bind_host: str = "127.0.0.1") -> Starlette:
+REGISTRATIONS_PER_IP_PER_HOUR = 10
+
+
+class _RegistrationLimit:
+    """At most REGISTRATIONS_PER_IP_PER_HOUR dynamic client registrations per client IP
+    (MCP_CLIENT_IP_HEADER behind the tunnel). Runs before the SDK's /register handler."""
+
+    def __init__(self, app: ASGIApp, provider: AgentPagesOAuthProvider) -> None:
+        self.app = app
+        self.provider = provider
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] == "POST" and scope["path"] == "/register":
+            request = Request(scope)
+            ip_hash = self.provider.crypto.mac("ip", client_ip(request, self.provider.config.client_ip_header))
+            now = self.provider.now()
+            if not self.provider.store.hit("register-ip", ip_hash, now, 3600, REGISTRATIONS_PER_IP_PER_HOUR):
+                response = JSONResponse(
+                    {"error": "invalid_client_metadata", "error_description": "too many registrations; try again later"},
+                    status_code=429,
+                    headers={"Retry-After": "3600", "Cache-Control": "no-store"},
+                )
+                await response(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+def build_oauth(
+    config: OAuthConfig, *, mailer: Mailer | None = None, clock: Callable[[], float] = time.time
+) -> tuple[AgentPagesOAuthProvider, SignIn]:
+    store = Store(config.db_path)
+    provider = AgentPagesOAuthProvider(config, store, Crypto(config.encryption_key), clock)
+    if mailer is None:
+        mailer = ConsoleMailer() if config.mail_backend == "console" else ResendMailer(config.resend_api_key, config.mail_from)
+    api_url = os.environ.get(API_URL_ENV, "").strip()
+    return provider, SignIn(provider, mailer, api_url)
+
+
+def _transport_security(allowed_hosts: list[str] | None, bind_host: str) -> TransportSecuritySettings:
+    if allowed_hosts:
+        return TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=allowed_hosts,
+            allowed_origins=[f"https://{h}" for h in allowed_hosts] + [f"http://{h}" for h in allowed_hosts],
+        )
+    if bind_host in _LOCALHOST:
+        # The SDK's own default for a localhost bind, spelled out so _NoGetStream checks the same.
+        return TransportSecuritySettings(
+            enable_dns_rebinding_protection=True,
+            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
+            allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
+        )
+    return TransportSecuritySettings(enable_dns_rebinding_protection=False)
+
+
+def http_app(
+    allowed_hosts: list[str] | None = None,
+    bind_host: str = "127.0.0.1",
+    oauth: tuple[AgentPagesOAuthProvider, SignIn] | None = None,
+) -> Starlette:
     """The Streamable HTTP app, served at /mcp. Stateless: every request stands alone.
 
     With `allowed_hosts`, only those Host headers are accepted. Without it, only localhost
     Host headers are accepted when bound to localhost (the SDK's default), and any Host
     otherwise. GET on /mcp answers 405 (see `_NoGetStream`).
+
+    With `oauth` (from build_oauth), the app is also an OAuth authorization server with
+    email magic-link sign-in, and /mcp needs a Bearer: an access token or a raw key.
+    Without it, /mcp works as before OAuth existed: the tool reads the caller's raw key.
     """
-    if allowed_hosts:
-        security = TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=allowed_hosts,
-            allowed_origins=[f"https://{h}" for h in allowed_hosts] + [f"http://{h}" for h in allowed_hosts],
-        )
-    elif bind_host in _LOCALHOST:
-        # The SDK's own default for a localhost bind, spelled out so _NoGetStream checks the same.
-        security = TransportSecuritySettings(
-            enable_dns_rebinding_protection=True,
-            allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*"],
-            allowed_origins=["http://127.0.0.1:*", "http://localhost:*", "http://[::1]:*"],
-        )
-    else:
-        security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
-    app = mcp.streamable_http_app(
+    security = _transport_security(allowed_hosts, bind_host)
+    provider, signin = oauth if oauth else (None, None)
+    server = build_server(provider) if provider is not None else mcp
+    app = server.streamable_http_app(
         streamable_http_path=MCP_PATH,
         stateless_http=True,
         json_response=True,
@@ -184,8 +290,70 @@ def http_app(allowed_hosts: list[str] | None = None, bind_host: str = "127.0.0.1
         transport_security=security,
         host=bind_host,
     )
+    if provider is not None and signin is not None:
+        app.router.routes.extend(signin.routes())
+        # RFC 9728 puts the document for /mcp at /.well-known/oauth-protected-resource/mcp
+        # (the SDK serves that); some clients look at the root path, so serve it there too.
+        metadata = ProtectedResourceMetadata.model_validate(
+            {
+                "resource": provider.config.resource_url,
+                "authorization_servers": [provider.config.public_url],
+                "scopes_supported": [SCOPE],
+                "resource_name": "AgentPages",
+            }
+        )
+        app.router.routes.append(
+            Route(
+                "/.well-known/oauth-protected-resource",
+                endpoint=cors_middleware(ProtectedResourceMetadataHandler(metadata).handle, ["GET", "OPTIONS"]),
+                methods=["GET", "OPTIONS"],
+            )
+        )
+        app.add_middleware(_RegistrationLimit, provider=provider)
     app.add_middleware(_NoGetStream, security=TransportSecurityMiddleware(security))
     return app
+
+
+class _NoQueryInAccessLog(logging.Filter):
+    """uvicorn's access log prints the full path. Sign-in links and /authorize carry tokens,
+    state and handles in the query string, so the query is dropped from every line."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and "?" in args[2]:
+            record.args = (*args[:2], args[2].split("?", 1)[0] + "?…", *args[3:])
+        return True
+
+
+def _log_config() -> dict:
+    from uvicorn.config import LOGGING_CONFIG
+
+    config = copy.deepcopy(LOGGING_CONFIG)
+    config["filters"] = {"no_query": {"()": _NoQueryInAccessLog}}
+    config["handlers"]["access"]["filters"] = ["no_query"]
+    config["loggers"]["agentpages_mcp"] = {"handlers": ["default"], "level": "INFO", "propagate": False}
+    return config
+
+
+def _delete_account(email_raw: str) -> int:
+    """Delete an account (stored key, tokens, codes, pending links) by email address. The
+    AgentPages key itself stays; the AgentPages operator deletes it with delete-key."""
+    email = normalize_email(email_raw)
+    if email is None:
+        print("error: that doesn't look like an email address", file=sys.stderr)
+        return 2
+    try:
+        key = oauth_config._decode_key(os.environ.get(oauth_config.ENCRYPTION_KEY_ENV, ""))
+    except ConfigError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    path = os.environ.get(oauth_config.DB_PATH_ENV, "").strip() or oauth_config.DEFAULT_DB_PATH
+    if not Path(path).exists():
+        print(f"error: no database at {path}", file=sys.stderr)
+        return 2
+    deleted = Store(path).delete_account(Crypto(key).mac("email", email))
+    print("Deleted the account, its stored key and its tokens." if deleted else "No account for that address.")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -193,7 +361,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--http", action="store_true", help="serve Streamable HTTP at /mcp instead of stdio")
     parser.add_argument("--host", default=os.environ.get("MCP_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("MCP_PORT", "8080")))
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    delete = commands.add_parser(
+        "delete-account", help="HTTP mode: delete an account (stored key, tokens) by email; needs MCP_DB_PATH and MCP_ENCRYPTION_KEY"
+    )
+    delete.add_argument("email", metavar="EMAIL")
     args = parser.parse_args(argv)
+
+    if args.command == "delete-account":
+        raise SystemExit(_delete_account(args.email))
 
     if not args.http:
         mcp.run("stdio")
@@ -206,12 +382,30 @@ def main(argv: list[str] | None = None) -> None:
         )
     if not os.environ.get(API_URL_ENV):
         parser.error(f"{API_URL_ENV} is required")
+    try:
+        config, missing = load_oauth_config()
+    except ConfigError as exc:
+        parser.error(str(exc))
     allowed = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
 
     import uvicorn
 
-    # uvicorn's access log has the method, path and status only, never headers.
-    uvicorn.run(http_app(allowed, args.host), host=args.host, port=args.port, log_level="info")
+    log_config = _log_config()
+    logging.config.dictConfig(log_config)
+    oauth = None
+    if config is None:
+        if any(os.environ.get(name, "").strip() for name in oauth_config.OAUTH_SETTINGS):
+            logger.warning("OAuth sign-in is off: %s not set. Raw-key auth only.", ", ".join(missing))
+        else:
+            logger.info("OAuth sign-in is off (MCP_PUBLIC_URL and friends not set). Raw-key auth only.")
+    else:
+        oauth = build_oauth(config)
+        if not allowed:
+            allowed = [config.public_url.split("://", 1)[1]]
+        logger.info("OAuth sign-in is on: issuer %s, mail via %s", config.public_url, config.mail_backend)
+
+    # uvicorn's access log has the method, path (query dropped) and status, never headers.
+    uvicorn.run(http_app(allowed, args.host, oauth), host=args.host, port=args.port, log_level="info", log_config=log_config)
 
 
 if __name__ == "__main__":

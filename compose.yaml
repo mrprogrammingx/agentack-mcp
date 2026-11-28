@@ -3,8 +3,10 @@
 # unchanged: it calls the API at http://api:8000, and cloudflared reaches it at
 # agentpages-mcp:8080. Nothing is published on the host unless an override adds a port.
 #
-# Settings come from .env next to this file (see .env.example). There is no API key here:
-# every caller sends their own AgentPages key as an Authorization: Bearer header.
+# Settings come from .env next to this file (see .env.example). There is no shared API key
+# here: every caller sends their own AgentPages key as an Authorization: Bearer header, or
+# signs in with an email magic link (OAuth) and gets their own key. The OAuth settings are
+# optional; without them only raw keys work (docs/DEPLOY.md).
 name: agentpages-mcp
 
 services:
@@ -13,7 +15,7 @@ services:
     image: agentpages-mcp:local
     init: true # tini as PID 1 reaps zombies and forwards signals to uvicorn.
     restart: unless-stopped
-    read_only: true # Immutable root filesystem; the server writes no files.
+    read_only: true # Immutable root filesystem; the only writable places are /tmp and the /data volume.
     tmpfs: [/tmp]
     cap_drop: [ALL] # Port 8080 needs no Linux capabilities.
     security_opt: [no-new-privileges:true]
@@ -25,6 +27,21 @@ services:
       AGENTPAGES_API_URL: ${AGENTPAGES_INTERNAL_API_URL:-http://api:8000}
       # Host headers accepted at /mcp, comma-separated: the public hostname behind the tunnel.
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:?set MCP_ALLOWED_HOSTS in .env to the public hostname}
+      # OAuth sign-in (email magic link) for claude.ai, ChatGPT and the Gemini app. All empty:
+      # off, raw keys only. Secrets (encryption key, Resend key, internal secret): only in .env.
+      MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
+      MCP_DB_PATH: /data/agentpages-mcp.db
+      MCP_ENCRYPTION_KEY: ${MCP_ENCRYPTION_KEY:-}
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MCP_MAIL_BACKEND: ${MCP_MAIL_BACKEND:-resend}
+      # AgentPages' internal key endpoint: a separate port on agentpages_net, never public.
+      AGENTPAGES_INTERNAL_URL: ${AGENTPAGES_INTERNAL_URL:-http://api:8002}
+      AGENTPAGES_INTERNAL_SECRET: ${AGENTPAGES_INTERNAL_SECRET:-}
+      # Cloudflare puts the visitor's IP here; the tunnel is the only way in, so it can be trusted.
+      MCP_CLIENT_IP_HEADER: ${MCP_CLIENT_IP_HEADER:-}
+    volumes:
+      - mcp_data:/data # OAuth clients, tokens (hashed) and accounts' keys (encrypted), in SQLite.
     networks: [agentpages_net]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
@@ -41,3 +58,6 @@ services:
 networks:
   agentpages_net:
     external: true # Created by the AgentPages compose project; start AgentPages first.
+
+volumes:
+  mcp_data:

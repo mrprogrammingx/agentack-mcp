@@ -10,7 +10,8 @@ the model's files to AgentPages and returns the public URL.
 
 - Transports: **stdio** (default; runs on the user's machine with their key in the
   environment) and **Streamable HTTP** (`--http`; a hosted server where each caller sends
-  their own key as an `Authorization: Bearer` header). See [Hosted mode](#hosted-mode-http).
+  their own key as an `Authorization: Bearer` header, or signs in with an email magic link
+  over OAuth). See [Hosted mode](#hosted-mode-http).
 - One tool: `create_website(files)`, where each file is `{path, content, encoding}` and
   `encoding` is `"utf8"` (default) or `"base64"`.
 - The tool description tells the model the AgentPages limits and sandbox rules, so it
@@ -20,6 +21,12 @@ the model's files to AgentPages and returns the public URL.
   (for example `index_missing: ...`), so the model can fix the files and retry.
 
 ## Quick start (hosted, nothing to install)
+
+In claude.ai, ChatGPT or the Gemini app: add `https://agentpages-mcp.amir-zare.com/mcp` as
+a custom connector and sign in with your email when asked. See
+[Connecting from chat apps](#connecting-from-chat-apps-oauth-sign-in).
+
+In Claude Code, Gemini CLI, Cursor or VS Code, with a key:
 
 1. Get an AgentPages API key: a free trial key on
    [agentpages-sites.amir-zare.com](https://agentpages-sites.amir-zare.com/#try), or a
@@ -152,8 +159,15 @@ users can add it by URL instead of installing anything.
   `Authorization: Bearer <AgentPages key>` header and forwards it to the API. The server
   has no key of its own: it refuses to start in `--http` mode if `AGENTPAGES_API_KEY` is
   set, so nobody can ever publish with a shared key.
-- Listing tools works without a key; calling `create_website` without one returns
-  `unauthorized: ...` as a tool error.
+- **Or OAuth sign-in** (optional, see [OAuth vs raw key](#oauth-vs-raw-key)): with the
+  OAuth settings, the server is also an OAuth authorization server, and chat apps connect
+  by URL. Their users sign in with an email magic link and publish with their own key.
+- Without OAuth settings, listing tools works without a key, and calling `create_website`
+  without one returns `unauthorized: ...` as a tool error. **With OAuth on, every request
+  to `/mcp` needs a Bearer, listing tools included**: an OAuth access token or a raw key.
+  Without one the answer is `401` with
+  `WWW-Authenticate: Bearer resource_metadata="…/.well-known/oauth-protected-resource/mcp"`,
+  which is how chat apps find out they should start the OAuth flow.
 - `MCP_ALLOWED_HOSTS` (comma-separated) limits the accepted `Host` headers, for example to
   the public hostname. Other hosts get `421`.
 - Request bodies up to 6 MiB are accepted; the API enforces its own 5 MiB limit.
@@ -239,8 +253,80 @@ never written in the file:
 }
 ```
 
-Chat apps that only offer OAuth sign-in (claude.ai, ChatGPT, the Gemini app) are not
-supported yet: see Out of scope.
+### Connecting from chat apps (OAuth sign-in)
+
+claude.ai, ChatGPT and the Gemini app can't send a header: they connect by URL and sign
+you in. Use the URL `https://agentpages-mcp.amir-zare.com/mcp` (or your own deployment's).
+The menus move from time to time; look for "custom connector" or "MCP server".
+
+- **claude.ai** (also Claude Desktop and mobile, which share the connectors): Settings →
+  Connectors → **Add custom connector**. Name `AgentPages`, URL as above, no client ID or
+  secret. Then **Connect**.
+- **ChatGPT**: Settings → Apps & Connectors → Advanced settings → turn on **Developer
+  mode**, then **Create** a connector with the URL as above and authentication **OAuth**.
+  Pick it in a chat from the tools menu.
+- **The Gemini app**: where your plan lets you add a remote MCP server by URL, add the URL
+  as above with OAuth sign-in.
+
+The app opens a sign-in page: "**<app>** will publish websites with your AgentPages
+account", and an email field. You get an email "Sign in to AgentPages" with a link that
+works once, for 15 minutes, **in the same browser**. Open it, choose **Sign in**, and the
+app is connected. There is no password.
+
+Your account is your email: the first sign-in creates an AgentPages key for it (a kept key:
+it never expires but has the free-trial limits; ask the operator to lift them). If the
+email already kept a trial site ("Keep it" on AgentPages), signing in links those sites to
+the account. Each later sign-in from another app reuses the same key.
+
+### OAuth vs raw key
+
+| | OAuth sign-in | Raw key (`Authorization: Bearer ap_…`) |
+| --- | --- | --- |
+| Clients | claude.ai, ChatGPT, the Gemini app, MCP Inspector, any client with MCP OAuth | Claude Code, Gemini CLI, Cursor, VS Code, scripts |
+| What you hold | Nothing: the app holds a 1-hour access token and a 30-day refresh token | The key, in the client's config |
+| Key | One kept key per email, created and stored (encrypted) by the server | Any key you have: trial, kept or standard |
+| Revoking | Disconnect in the app (or `/revoke`); the operator can delete the account | Revoke the key in AgentPages |
+
+Both work against the same URL at once: a Bearer starting with `ap_` is a raw key, passed
+to AgentPages as before; anything else must be an access token this server issued.
+
+### How the OAuth server works
+
+- Endpoints: `/.well-known/oauth-authorization-server`,
+  `/.well-known/oauth-protected-resource/mcp` (and the same document at
+  `/.well-known/oauth-protected-resource`), `/register` (dynamic client registration),
+  `/authorize`, `/token`, `/revoke`. Issuer: `MCP_PUBLIC_URL`; resource: `MCP_PUBLIC_URL/mcp`.
+- Authorization code with PKCE (S256 only). Codes last 5 minutes and work once (a replayed
+  code revokes what it issued). Access tokens are opaque and last 1 hour; refresh tokens
+  last 30 days and rotate on every use, and presenting a used one revokes the whole chain.
+  Only SHA-256 hashes of codes and tokens are stored.
+- Registration: redirect URIs must be https, or http on `localhost`/`127.0.0.1`; at most
+  10 registrations per IP per hour. `/authorize` needs an exact redirect-URI match.
+- Sign-in: always the same "Check your email" page (it never tells whether an account
+  exists); 3 links per email and 10 per IP per hour. The link page only shows a button
+  (mail scanners open links); the POST uses it up. Pages have no scripts, a strict CSP,
+  a CSRF token on every form, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
+- The server gets an account's key from AgentPages' internal endpoint (on the Docker
+  network only, with a shared secret) and stores it encrypted (AES-GCM) in SQLite; later
+  sign-ins reuse it. Emails are personal data: never logged, stored only as an HMAC once
+  a link is used, and `agentpages-mcp delete-account EMAIL` deletes an account.
+
+| Variable | Example | Notes |
+| --- | --- | --- |
+| `MCP_PUBLIC_URL` | `https://agentpages-mcp.example.com` | Issuer and base of the sign-in links. https, no path. |
+| `MCP_DB_PATH` | `/data/agentpages-mcp.db` | SQLite file (default shown). |
+| `MCP_ENCRYPTION_KEY` | 32 random bytes, base64 | Encrypts stored keys. **Secret.** |
+| `RESEND_API_KEY` | `re_…` | Sends the email through Resend's HTTP API. **Secret.** |
+| `MAIL_FROM` | `AgentPages <noreply@example.com>` | On a domain verified in Resend. |
+| `AGENTPAGES_INTERNAL_URL` | `http://api:8002` | AgentPages' internal key endpoint (default shown). |
+| `AGENTPAGES_INTERNAL_SECRET` | | The same value as in AgentPages. **Secret.** |
+| `MCP_CLIENT_IP_HEADER` | `CF-Connecting-IP` | Client IP for rate limits, behind a proxy. Empty: the TCP peer. |
+| `MCP_MAIL_BACKEND` | `resend` | `console` prints links instead (only for a localhost `MCP_PUBLIC_URL`). |
+
+OAuth is on only when `MCP_PUBLIC_URL`, `MCP_ENCRYPTION_KEY`, `MAIL_FROM`,
+`AGENTPAGES_INTERNAL_SECRET` and (for Resend) `RESEND_API_KEY` are all set. Otherwise HTTP
+mode starts with raw-key auth only and says so in the log. Setup, Resend domain
+verification and a local test with the MCP Inspector: [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ## Example prompt
 
@@ -269,8 +355,8 @@ version: 1
 ## Out of scope (for now)
 
 - Update, delete and list tools.
-- OAuth sign-in for hosted mode (needed by chat apps such as claude.ai, ChatGPT and the
-  Gemini app).
+- Sign-in with Google or a password, and a web dashboard login (sign-in is an email
+  magic link only).
 - Instagram import.
 
 ## Note on the MCP SDK
