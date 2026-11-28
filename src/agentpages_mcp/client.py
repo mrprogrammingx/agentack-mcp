@@ -117,3 +117,58 @@ def _api_error(response: httpx.Response, api_url: str) -> AgentPagesAPIError:
             "the AgentPages API base URL?",
             response.status_code,
         )
+
+
+# Sign-in (HTTP mode with OAuth): the AgentPages internal key endpoint, and a key check.
+
+
+class AccountKeyError(AgentPagesError):
+    """The internal key endpoint refused or failed. `code` is the API's error code, or
+    network_error / http_<status>; the message never holds the email or a key."""
+
+    def __init__(self, code: str, status_code: int | None = None) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status_code = status_code
+
+
+async def request_account_key(internal_url: str, secret: str, email: str, timeout: float = DEFAULT_TIMEOUT) -> str:
+    """POST /internal/v1/accounts/key: the verified email's kept (or standard) key, new or
+    rotated. Only reachable on the Docker network, with the internal secret."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            response = await http.post(
+                f"{internal_url}/internal/v1/accounts/key",
+                headers={"Authorization": f"Bearer {secret}"},
+                json={"email": email},
+            )
+    except httpx.HTTPError:
+        raise AccountKeyError("network_error") from None
+    if response.status_code in (200, 201):
+        try:
+            key = response.json()["key"]
+        except (ValueError, KeyError, TypeError):
+            raise AccountKeyError("bad_response", response.status_code) from None
+        if isinstance(key, str) and key.startswith("ap_"):
+            return key
+        raise AccountKeyError("bad_response", response.status_code)
+    try:
+        code = str(response.json()["error"]["code"])
+    except (ValueError, KeyError, TypeError):
+        code = f"http_{response.status_code}"
+    raise AccountKeyError(code, response.status_code)
+
+
+async def key_is_valid(api_url: str, key: str, timeout: float = 10.0) -> bool | None:
+    """GET /v1/sites with the key: True (200), False (401: unknown, revoked or expired), or
+    None when the answer says nothing about the key (network error, 5xx, ...)."""
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            response = await http.get(f"{api_url}/v1/sites", headers={"Authorization": f"Bearer {key}"})
+    except httpx.HTTPError:
+        return None
+    if response.status_code == 200:
+        return True
+    if response.status_code == 401:
+        return False
+    return None
