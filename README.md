@@ -19,9 +19,33 @@ the model's files to AgentPages and returns the public URL.
   source of truth. Its errors come back to the model as `<code>: <message>` tool errors
   (for example `index_missing: ...`), so the model can fix the files and retry.
 
+## Quick start (hosted, nothing to install)
+
+1. Get an AgentPages API key: a free trial key on
+   [agentpages-sites.amir-zare.com](https://agentpages-sites.amir-zare.com/#try), or a
+   permanent one from the operator.
+2. Add the hosted server to your client by URL, `https://agentpages-mcp.amir-zare.com/mcp`, with your key as a Bearer
+   header. Claude Code:
+
+   ```bash
+   claude mcp add --transport http agentpages https://agentpages-mcp.amir-zare.com/mcp --header "Authorization: Bearer your-key"
+   ```
+
+   Gemini CLI, Cursor and VS Code each use a different config format: see
+   [Connecting to a hosted server](#connecting-to-a-hosted-server).
+3. Ask: "Create a one-page website for a coffee shop and publish it."
+
 ## Install and run
 
 Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
+
+Run it without cloning (what the client configs below use):
+
+```bash
+uvx --from git+https://github.com/mrprogrammingx/agentpages-mcp agentpages-mcp --help
+```
+
+Or clone it to develop:
 
 ```bash
 git clone https://github.com/mrprogrammingx/agentpages-mcp.git
@@ -66,13 +90,15 @@ docker compose exec -T api agentpages create-key --name mcp
 
 ## Client configuration
 
-Replace `/path/to/agentpages-mcp` with the absolute path of this checkout, and the URL and
-key with your own.
+These run the server locally over stdio, with your key in its environment. Replace the URL
+and key with your own. To run a checkout instead of the published code, replace
+`uvx --from git+https://github.com/mrprogrammingx/agentpages-mcp agentpages-mcp` with
+`uv run --directory /path/to/agentpages-mcp agentpages-mcp`.
 
 ### Claude Code
 
 ```bash
-claude mcp add agentpages -e AGENTPAGES_API_URL=http://localhost:8000 -e AGENTPAGES_API_KEY=your-key -- uv run --directory /path/to/agentpages-mcp agentpages-mcp
+claude mcp add agentpages -e AGENTPAGES_API_URL=http://localhost:8000 -e AGENTPAGES_API_KEY=your-key -- uvx --from git+https://github.com/mrprogrammingx/agentpages-mcp agentpages-mcp
 ```
 
 ### Claude Desktop
@@ -83,8 +109,8 @@ In `claude_desktop_config.json` (Settings > Developer > Edit Config):
 {
   "mcpServers": {
     "agentpages": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/agentpages-mcp", "agentpages-mcp"],
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/mrprogrammingx/agentpages-mcp", "agentpages-mcp"],
       "env": {
         "AGENTPAGES_API_URL": "http://localhost:8000",
         "AGENTPAGES_API_KEY": "your-key"
@@ -94,8 +120,8 @@ In `claude_desktop_config.json` (Settings > Developer > Edit Config):
 }
 ```
 
-Claude Desktop may not see your shell's `PATH`; if `uv` is not found, use its absolute
-path (`which uv`) as `command`.
+Claude Desktop may not see your shell's `PATH`; if `uvx` is not found, use its absolute
+path (`which uvx`) as `command`.
 
 ### Gemini CLI
 
@@ -105,8 +131,8 @@ In `~/.gemini/settings.json` (or `.gemini/settings.json` in a project):
 {
   "mcpServers": {
     "agentpages": {
-      "command": "uv",
-      "args": ["run", "--directory", "/path/to/agentpages-mcp", "agentpages-mcp"],
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/mrprogrammingx/agentpages-mcp", "agentpages-mcp"],
       "env": {
         "AGENTPAGES_API_URL": "http://localhost:8000",
         "AGENTPAGES_API_KEY": "your-key"
@@ -144,30 +170,77 @@ Deploying with Docker next to AgentPages (Cloudflare Tunnel, no host ports):
 
 ### Connecting to a hosted server
 
-Replace the URL with your server's and `your-key` with your own AgentPages key.
+The public server is `https://agentpages-mcp.amir-zare.com/mcp`. For your own deployment, use its URL instead. Replace
+`your-key` with your AgentPages API key.
+
+Each client names the URL field differently, so copy the snippet for your client: a
+Gemini CLI config pasted into Cursor, for example, does not connect.
+
+| Client | Where | URL field |
+| --- | --- | --- |
+| Claude Code | `claude mcp add` | `--transport http` + URL |
+| Gemini CLI | `~/.gemini/settings.json` | `httpUrl` |
+| Cursor | `~/.cursor/mcp.json` (or `.cursor/mcp.json` in a project) | `url` |
+| VS Code | `.vscode/mcp.json` | `servers` with `"type": "http"` and `url` |
 
 Claude Code:
 
 ```bash
-claude mcp add --transport http agentpages https://agentpages-mcp.example.com/mcp --header "Authorization: Bearer your-key"
+claude mcp add --transport http agentpages https://agentpages-mcp.amir-zare.com/mcp --header "Authorization: Bearer your-key"
 ```
 
-Gemini CLI (`~/.gemini/settings.json`):
+Gemini CLI (`~/.gemini/settings.json`). `${AGENTPAGES_API_KEY}` is read from your
+environment:
 
 ```json
 {
   "mcpServers": {
     "agentpages": {
-      "httpUrl": "https://agentpages-mcp.example.com/mcp",
+      "httpUrl": "https://agentpages-mcp.amir-zare.com/mcp",
       "headers": { "Authorization": "Bearer ${AGENTPAGES_API_KEY}" }
     }
   }
 }
 ```
 
-Cursor, VS Code and other clients that accept a URL plus headers work the same way. Chat
-apps that only offer OAuth sign-in (claude.ai, ChatGPT, the Gemini app) are not supported
-yet: see Out of scope.
+Cursor (`~/.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "agentpages": {
+      "url": "https://agentpages-mcp.amir-zare.com/mcp",
+      "headers": { "Authorization": "Bearer your-key" }
+    }
+  }
+}
+```
+
+VS Code (`.vscode/mcp.json`). VS Code asks for the key once and stores it, so it is
+never written in the file:
+
+```json
+{
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "agentpages-key",
+      "description": "AgentPages API key",
+      "password": true
+    }
+  ],
+  "servers": {
+    "agentpages": {
+      "type": "http",
+      "url": "https://agentpages-mcp.amir-zare.com/mcp",
+      "headers": { "Authorization": "Bearer ${input:agentpages-key}" }
+    }
+  }
+}
+```
+
+Chat apps that only offer OAuth sign-in (claude.ai, ChatGPT, the Gemini app) are not
+supported yet: see Out of scope.
 
 ## Example prompt
 
