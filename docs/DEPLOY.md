@@ -1,7 +1,7 @@
 # Deploying hosted agentack-mcp next to AgenTack
 
 This runs `agentack-mcp --http` as its own Compose project on the AgenTack host. It joins
-AgenTack's Docker network (`agentpages_net`) as an external network, so:
+AgenTack's Docker network (`agentack_net`) as an external network, so:
 
 - the AgenTack repository and its compose files are not changed;
 - the MCP server calls the API internally at `http://api:8000`;
@@ -31,7 +31,7 @@ printf 'MCP_ALLOWED_HOSTS=%s\n' '<mcp-hostname>' > .env
 
 ## 3. Build and start
 
-AgenTack must be running first, because it creates `agentpages_net`.
+AgenTack must be running first, because it creates `agentack_net`.
 
 ```bash
 docker compose up -d --build --wait
@@ -70,7 +70,7 @@ working next to it. Without these settings nothing changes.
 ### a. AgenTack: the internal key endpoint
 
 agentack-mcp gets each account's key from AgenTack's internal endpoint on
-`http://api:8002` (agentpages_net only, never published, never in the tunnel). Turn it on
+`http://api:8002` (agentack_net only, never published, never in the tunnel). Turn it on
 as the AgenTack RUNBOOK says ("Internal key endpoint"): generate the shared secret once,
 
 ```bash

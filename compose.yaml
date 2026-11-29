@@ -36,14 +36,14 @@ services:
       MAIL_FROM: ${MAIL_FROM:-}
       MCP_MAIL_BACKEND: ${MCP_MAIL_BACKEND:-resend}
       # AGENTPAGES_* names in an .env from before the rename still work as fallbacks.
-      # AgenTack's internal key endpoint: a separate port on agentpages_net, never public.
+      # AgenTack's internal key endpoint: a separate port on agentack_net, never public.
       AGENTACK_INTERNAL_URL: ${AGENTACK_INTERNAL_URL:-${AGENTPAGES_INTERNAL_URL:-http://api:8002}}
       AGENTACK_INTERNAL_SECRET: ${AGENTACK_INTERNAL_SECRET:-${AGENTPAGES_INTERNAL_SECRET:-}}
       # Cloudflare puts the visitor's IP here; the tunnel is the only way in, so it can be trusted.
       MCP_CLIENT_IP_HEADER: ${MCP_CLIENT_IP_HEADER:-}
     volumes:
       - mcp_data:/data # OAuth clients, tokens (hashed) and accounts' keys (encrypted), in SQLite.
-    networks: [agentpages_net]
+    networks: [agentack_net]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3)"]
       interval: 10s
@@ -57,7 +57,7 @@ services:
         max-file: "3"
 
 networks:
-  agentpages_net:
+  agentack_net:
     external: true # Created by the AgenTack compose project; start AgenTack first.
 
 volumes:
