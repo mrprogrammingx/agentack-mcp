@@ -1,6 +1,6 @@
 """Encryption and keyed hashing, all derived from MCP_ENCRYPTION_KEY.
 
-- AES-256-GCM for what must be readable again: each account's AgentPages key, registered
+- AES-256-GCM for what must be readable again: each account's AgenTack key, registered
   OAuth clients (they hold a client secret), and the email address of a pending magic
   link. Each value is bound to its row by associated data, so a ciphertext copied to
   another row does not decrypt.
@@ -35,7 +35,7 @@ class DecryptError(Exception):
 
 
 def _subkey(master: bytes, purpose: bytes) -> bytes:
-    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"agentpages-mcp/" + purpose).derive(master)
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=b"agentack-mcp/" + purpose).derive(master)
 
 
 def sha256_hex(value: str) -> str:

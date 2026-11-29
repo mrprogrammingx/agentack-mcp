@@ -2,7 +2,7 @@
 
 OAuth (sign-in with an email magic link, for claude.ai, ChatGPT and the Gemini app) is on
 only when every required setting is present. Without them, HTTP mode runs as before: each
-caller sends their own AgentPages key as `Authorization: Bearer ap_...`.
+caller sends their own AgenTack key as `Authorization: Bearer ap_...`.
 """
 
 from __future__ import annotations
@@ -13,20 +13,22 @@ import os
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
+from agentack_mcp.env import getenv
+
 PUBLIC_URL_ENV = "MCP_PUBLIC_URL"
 DB_PATH_ENV = "MCP_DB_PATH"
 ENCRYPTION_KEY_ENV = "MCP_ENCRYPTION_KEY"
 RESEND_KEY_ENV = "RESEND_API_KEY"
 MAIL_FROM_ENV = "MAIL_FROM"
-INTERNAL_URL_ENV = "AGENTPAGES_INTERNAL_URL"
-INTERNAL_SECRET_ENV = "AGENTPAGES_INTERNAL_SECRET"
+INTERNAL_URL_ENV = "AGENTACK_INTERNAL_URL"
+INTERNAL_SECRET_ENV = "AGENTACK_INTERNAL_SECRET"
 CLIENT_IP_HEADER_ENV = "MCP_CLIENT_IP_HEADER"
 MAIL_BACKEND_ENV = "MCP_MAIL_BACKEND"
 
 # Any of these set means the operator meant to turn OAuth on.
 OAUTH_SETTINGS = (PUBLIC_URL_ENV, ENCRYPTION_KEY_ENV, RESEND_KEY_ENV, MAIL_FROM_ENV, INTERNAL_SECRET_ENV)
 
-DEFAULT_DB_PATH = "/data/agentpages-mcp.db"
+DEFAULT_DB_PATH = "/data/agentack-mcp.db"
 DEFAULT_INTERNAL_URL = "http://api:8002"
 LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "[::1]", "::1")
 
@@ -37,7 +39,7 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class OAuthConfig:
-    public_url: str  # issuer, no trailing slash, e.g. https://agentpages-mcp.example.com
+    public_url: str  # issuer, no trailing slash, e.g. https://agentack-mcp.example.com
     db_path: str
     encryption_key: bytes = field(repr=False)
     mail_from: str
@@ -75,7 +77,7 @@ def _public_url(raw: str) -> str:
     url = raw.strip().rstrip("/")
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.path or parts.query or parts.fragment:
-        raise ConfigError(f"{PUBLIC_URL_ENV} must be an origin like https://agentpages-mcp.example.com (no path)")
+        raise ConfigError(f"{PUBLIC_URL_ENV} must be an origin like https://agentack-mcp.example.com (no path)")
     if parts.scheme == "http" and parts.hostname not in LOOPBACK_HOSTS:
         raise ConfigError(f"{PUBLIC_URL_ENV} must use https (http only for localhost)")
     return url
@@ -89,7 +91,7 @@ def load_oauth_config(env: dict[str, str] | None = None) -> tuple[OAuthConfig | 
     """(config, missing setting names). config is None when any required setting is missing.
     Raises ConfigError when a setting is present but invalid."""
     env = dict(os.environ if env is None else env)
-    get = lambda name, default="": (env.get(name) or default).strip()  # noqa: E731
+    get = lambda name, default="": getenv(name, default.strip(), env)  # noqa: E731
     backend = get(MAIL_BACKEND_ENV, "resend").lower()
     if backend not in ("resend", "console"):
         raise ConfigError(f"{MAIL_BACKEND_ENV} must be resend or console")

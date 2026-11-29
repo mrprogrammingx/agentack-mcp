@@ -2,7 +2,7 @@
 tokens (PKCE, refresh rotation, reuse detection), and /mcp with OAuth tokens and raw keys.
 
 Everything runs in-process. The test client speaks httpx2 through an ASGI transport, so
-respx (which mocks httpx) only intercepts the server's own calls: AgentPages (the API and
+respx (which mocks httpx) only intercepts the server's own calls: AgenTack (the API and
 the internal key endpoint) and Resend. No real network, no real email.
 """
 
@@ -26,11 +26,11 @@ import respx
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
-from agentpages_mcp.config import OAuthConfig
-from agentpages_mcp.server import build_oauth, http_app
+from agentack_mcp.config import OAuthConfig
+from agentack_mcp.server import build_oauth, http_app
 
 PUBLIC = "https://mcp.test"
-API_URL = "http://agentpages.test"
+API_URL = "http://agentack.test"
 INTERNAL_URL = "http://api.internal:8002"
 INTERNAL_SECRET = "internal-secret-0123456789abcdef0123456789"
 RESEND_KEY = "re_test_resend_key_123456"
@@ -80,8 +80,8 @@ def pkce() -> tuple[str, str]:
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
-    monkeypatch.setenv("AGENTPAGES_API_URL", API_URL)
-    monkeypatch.delenv("AGENTPAGES_API_KEY", raising=False)
+    monkeypatch.setenv("AGENTACK_API_URL", API_URL)
+    monkeypatch.delenv("AGENTACK_API_KEY", raising=False)
 
 
 @pytest.fixture
@@ -95,7 +95,7 @@ def config(tmp_path):
         public_url=PUBLIC,
         db_path=str(tmp_path / "mcp.db"),
         encryption_key=os.urandom(32),
-        mail_from="AgentPages <noreply@example.com>",
+        mail_from="AgenTack <noreply@example.com>",
         internal_url=INTERNAL_URL,
         internal_secret=INTERNAL_SECRET,
         resend_api_key=RESEND_KEY,
@@ -322,7 +322,7 @@ def test_sign_in_page(config, clock, mocks):
 
     page = run(config, clock, mocks, scenario)
     assert "Test Client" in page.text
-    assert "will publish websites with your AgentPages account" in page.text
+    assert "will publish websites with your AgenTack account" in page.text
     assert 'type="email"' in page.text and "client.test" in page.text
     assert page.headers["content-security-policy"] == CSP
     assert page.headers["cache-control"] == "no-store"
@@ -375,9 +375,9 @@ def test_the_email(config, clock, mocks):
 
     sent, headers = run(config, clock, mocks, scenario)
     assert headers["Authorization"] == f"Bearer {RESEND_KEY}"
-    assert sent["from"] == "AgentPages <noreply@example.com>"
+    assert sent["from"] == "AgenTack <noreply@example.com>"
     assert sent["to"] == [EMAIL]
-    assert sent["subject"] == "Sign in to AgentPages"
+    assert sent["subject"] == "Sign in to AgenTack"
     for body in (sent["text"], sent["html"]):
         assert "https://mcp.test/auth/verify?token=" in body
         assert "expires in 15 minutes" in body
@@ -399,7 +399,7 @@ def test_second_login_reuses_the_stored_key(config, clock, mocks):
     assert mocks.publish.calls.last.request.headers["Authorization"] == f"Bearer {ACCOUNT_KEY}"
 
 
-def test_a_stored_key_agentpages_refuses_is_replaced(config, clock, mocks):
+def test_a_stored_key_agentack_refuses_is_replaced(config, clock, mocks):
     async def scenario(h: Harness):
         await h.register()
         await h.tokens()
@@ -426,7 +426,7 @@ def test_a_revoked_account_gets_a_clear_page(config, clock, mocks):
     assert r.status_code == 403 and "disabled" in r.text
 
 
-def test_agentpages_unreachable_is_a_502_page(config, clock, mocks):
+def test_agentack_unreachable_is_a_502_page(config, clock, mocks):
     mocks.internal.mock(side_effect=httpx.ConnectError("down"))
 
     async def scenario(h: Harness):
@@ -784,7 +784,7 @@ def test_mcp_without_a_token_is_401_with_resource_metadata(config, clock, mocks)
         assert f'resource_metadata="{PUBLIC}/.well-known/oauth-protected-resource/mcp"' in r.headers["www-authenticate"]
 
 
-def test_raw_agentpages_keys_still_work(config, clock, mocks):
+def test_raw_agentack_keys_still_work(config, clock, mocks):
     async def scenario(h: Harness):
         return await h.mcp(RAW_KEY)
 
@@ -811,7 +811,7 @@ def test_healthz_needs_no_token(config, clock, mocks):
 
 
 def test_a_deleted_account_cannot_publish(config, clock, mocks, monkeypatch, capsys):
-    from agentpages_mcp.server import main
+    from agentack_mcp.server import main
 
     async def scenario(h: Harness):
         await h.register()

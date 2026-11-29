@@ -1,7 +1,7 @@
 [project]
-name = "agentpages-mcp"
+name = "agentack-mcp"
 version = "0.1.0"
-description = "MCP server that lets an AI assistant publish a static website through the AgentPages API."
+description = "MCP server that lets an AI assistant publish a static website through the AgenTack API."
 authors = [
     { name = "Amir Zare", email = "Amirjoun2@gmail.com" }
 ]
@@ -25,7 +25,7 @@ dev = [
 ]
 
 [project.scripts]
-agentpages-mcp = "agentpages_mcp.server:main"
+agentack-mcp = "agentack_mcp.server:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

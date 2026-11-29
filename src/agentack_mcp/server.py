@@ -1,7 +1,7 @@
-"""MCP server with one tool, `create_website`, that publishes through AgentPages.
+"""MCP server with one tool, `create_website`, that publishes through AgenTack.
 
-stdio (default): one local user; the key comes from AGENTPAGES_API_KEY.
---http: a hosted server at /mcp. Each caller sends their own AgentPages key as a Bearer
+stdio (default): one local user; the key comes from AGENTACK_API_KEY.
+--http: a hosted server at /mcp. Each caller sends their own AgenTack key as a Bearer
 header, or, when OAuth is configured (MCP_PUBLIC_URL and friends), signs in with an email
 magic link and sends an OAuth access token instead.
 """
@@ -32,19 +32,20 @@ from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from agentpages_mcp import config as oauth_config
-from agentpages_mcp.client import API_KEY_ENV, API_URL_ENV, AgentPagesClient, AgentPagesError
-from agentpages_mcp.config import ConfigError, OAuthConfig, load_oauth_config
-from agentpages_mcp.crypto import Crypto
-from agentpages_mcp.mail import ConsoleMailer, Mailer, ResendMailer
-from agentpages_mcp.oauth import RAW_KEY_PREFIX, SCOPE, AgentPagesOAuthProvider
-from agentpages_mcp.signin import SignIn, client_ip, normalize_email
-from agentpages_mcp.store import Store
+from agentack_mcp import config as oauth_config
+from agentack_mcp.client import API_KEY_ENV, API_URL_ENV, AgenTackClient, AgenTackError
+from agentack_mcp.config import ConfigError, OAuthConfig, load_oauth_config
+from agentack_mcp.crypto import Crypto
+from agentack_mcp.env import getenv
+from agentack_mcp.mail import ConsoleMailer, Mailer, ResendMailer
+from agentack_mcp.oauth import RAW_KEY_PREFIX, SCOPE, AgenTackOAuthProvider
+from agentack_mcp.signin import SignIn, client_ip, normalize_email
+from agentack_mcp.store import Store
 
-logger = logging.getLogger("agentpages_mcp")
+logger = logging.getLogger("agentack_mcp")
 
 CREATE_WEBSITE_DESCRIPTION = """\
-Publish a static website on AgentPages and return its public URL.
+Publish a static website on AgenTack and return its public URL.
 
 Pass every file of the site in `files`. Each file has a `path` (relative, e.g.
 "index.html" or "css/style.css"), its `content`, and an `encoding`: "utf8" for text
@@ -79,10 +80,10 @@ class SiteFile(BaseModel):
 # API's own 5 MiB limit and let the API answer payload_too_large itself.
 MAX_HTTP_BODY_BYTES = 6 * 1024 * 1024
 UNAUTHORIZED_RAW = (
-    "unauthorized: send your AgentPages API key as an 'Authorization: Bearer <key>' header "
+    "unauthorized: send your AgenTack API key as an 'Authorization: Bearer <key>' header "
     "in your MCP client's configuration for this server."
 )
-UNAUTHORIZED_OAUTH = "unauthorized: your sign-in has expired. Disconnect AgentPages in your app and connect it again."
+UNAUTHORIZED_OAUTH = "unauthorized: your sign-in has expired. Disconnect AgenTack in your app and connect it again."
 
 
 def _bearer_key(headers: Mapping[str, str]) -> str | None:
@@ -107,9 +108,9 @@ def _result(text: str, *, is_error: bool = False, key: str | None = None, token:
     return CallToolResult(content=[TextContent(type="text", text=_redact(text, key, token))], is_error=is_error)
 
 
-def build_server(provider: AgentPagesOAuthProvider | None = None) -> MCPServer:
+def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
     """The MCP server. With a provider, it is also an OAuth authorization server (the SDK's
-    built-in auth) and /mcp requires a Bearer: an OAuth access token or a raw AgentPages key."""
+    built-in auth) and /mcp requires a Bearer: an OAuth access token or a raw AgenTack key."""
     auth = None
     if provider is not None:
         auth = AuthSettings(
@@ -120,7 +121,7 @@ def build_server(provider: AgentPagesOAuthProvider | None = None) -> MCPServer:
             client_registration_options=ClientRegistrationOptions(enabled=True, default_scopes=[SCOPE]),
             revocation_options=RevocationOptions(enabled=True),
         )
-    server = MCPServer(name="agentpages", auth=auth, auth_server_provider=provider)
+    server = MCPServer(name="agentack", auth=auth, auth_server_provider=provider)
 
     @server.tool(description=CREATE_WEBSITE_DESCRIPTION)
     async def create_website(files: list[SiteFile], ctx: Context) -> CallToolResult:
@@ -128,8 +129,8 @@ def build_server(provider: AgentPagesOAuthProvider | None = None) -> MCPServer:
         token = None
         if headers is None:
             # stdio: one local user, key from the environment.
-            key = os.environ.get(API_KEY_ENV, "").strip() or None
-            make_client = AgentPagesClient.from_env
+            key = getenv(API_KEY_ENV) or None
+            make_client = AgenTackClient.from_env
         else:
             # HTTP: many users. The key comes only from this request, never from the environment,
             # so nobody can publish with someone else's key.
@@ -138,20 +139,20 @@ def build_server(provider: AgentPagesOAuthProvider | None = None) -> MCPServer:
                 return _result(UNAUTHORIZED_RAW, is_error=True)
             if provider is not None and not bearer.startswith(RAW_KEY_PREFIX):
                 # An OAuth access token (the auth middleware already checked it): publish with
-                # the signed-in account's own AgentPages key.
+                # the signed-in account's own AgenTack key.
                 token = bearer
                 access = await provider.load_access_token(bearer)
-                key = provider.agentpages_key(access.account_id) if access and access.account_id is not None else None
+                key = provider.agentack_key(access.account_id) if access and access.account_id is not None else None
                 if key is None:
                     return _result(UNAUTHORIZED_OAUTH, is_error=True, token=token)
             else:
                 key = bearer
-            make_client = lambda: AgentPagesClient.from_env_with_key(key)  # noqa: E731
+            make_client = lambda: AgenTackClient.from_env_with_key(key)  # noqa: E731
         if not files:
             return _result("files must be a non-empty list; include at least index.html.", is_error=True, key=key, token=token)
         try:
             site = await make_client().create_site([f.model_dump() for f in files])
-        except AgentPagesError as exc:
+        except AgenTackError as exc:
             return _result(str(exc), is_error=True, key=key, token=token)
         return _result(
             f"Published: {site.url}\n"
@@ -200,7 +201,7 @@ class _NoGetStream:
             if response is None:
                 response = PlainTextResponse(
                     "This is an MCP endpoint (Streamable HTTP): add this URL to an MCP client, which "
-                    "sends POST requests. See https://github.com/mrprogrammingx/agentpages-mcp\n",
+                    "sends POST requests. See https://github.com/mrprogrammingx/agentack-mcp\n",
                     status_code=405,
                     headers={"Allow": "POST"},
                 )
@@ -216,7 +217,7 @@ class _RegistrationLimit:
     """At most REGISTRATIONS_PER_IP_PER_HOUR dynamic client registrations per client IP
     (MCP_CLIENT_IP_HEADER behind the tunnel). Runs before the SDK's /register handler."""
 
-    def __init__(self, app: ASGIApp, provider: AgentPagesOAuthProvider) -> None:
+    def __init__(self, app: ASGIApp, provider: AgenTackOAuthProvider) -> None:
         self.app = app
         self.provider = provider
 
@@ -238,12 +239,12 @@ class _RegistrationLimit:
 
 def build_oauth(
     config: OAuthConfig, *, mailer: Mailer | None = None, clock: Callable[[], float] = time.time
-) -> tuple[AgentPagesOAuthProvider, SignIn]:
+) -> tuple[AgenTackOAuthProvider, SignIn]:
     store = Store(config.db_path)
-    provider = AgentPagesOAuthProvider(config, store, Crypto(config.encryption_key), clock)
+    provider = AgenTackOAuthProvider(config, store, Crypto(config.encryption_key), clock)
     if mailer is None:
         mailer = ConsoleMailer() if config.mail_backend == "console" else ResendMailer(config.resend_api_key, config.mail_from)
-    api_url = os.environ.get(API_URL_ENV, "").strip()
+    api_url = getenv(API_URL_ENV)
     return provider, SignIn(provider, mailer, api_url)
 
 
@@ -267,7 +268,7 @@ def _transport_security(allowed_hosts: list[str] | None, bind_host: str) -> Tran
 def http_app(
     allowed_hosts: list[str] | None = None,
     bind_host: str = "127.0.0.1",
-    oauth: tuple[AgentPagesOAuthProvider, SignIn] | None = None,
+    oauth: tuple[AgenTackOAuthProvider, SignIn] | None = None,
 ) -> Starlette:
     """The Streamable HTTP app, served at /mcp. Stateless: every request stands alone.
 
@@ -299,7 +300,7 @@ def http_app(
                 "resource": provider.config.resource_url,
                 "authorization_servers": [provider.config.public_url],
                 "scopes_supported": [SCOPE],
-                "resource_name": "AgentPages",
+                "resource_name": "AgenTack",
             }
         )
         app.router.routes.append(
@@ -331,13 +332,13 @@ def _log_config() -> dict:
     config = copy.deepcopy(LOGGING_CONFIG)
     config["filters"] = {"no_query": {"()": _NoQueryInAccessLog}}
     config["handlers"]["access"]["filters"] = ["no_query"]
-    config["loggers"]["agentpages_mcp"] = {"handlers": ["default"], "level": "INFO", "propagate": False}
+    config["loggers"]["agentack_mcp"] = {"handlers": ["default"], "level": "INFO", "propagate": False}
     return config
 
 
 def _delete_account(email_raw: str) -> int:
     """Delete an account (stored key, tokens, codes, pending links) by email address. The
-    AgentPages key itself stays; the AgentPages operator deletes it with delete-key."""
+    AgenTack key itself stays; the AgenTack operator deletes it with delete-key."""
     email = normalize_email(email_raw)
     if email is None:
         print("error: that doesn't look like an email address", file=sys.stderr)
@@ -357,7 +358,7 @@ def _delete_account(email_raw: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="agentpages-mcp", description=__doc__)
+    parser = argparse.ArgumentParser(prog="agentack-mcp", description=__doc__)
     parser.add_argument("--http", action="store_true", help="serve Streamable HTTP at /mcp instead of stdio")
     parser.add_argument("--host", default=os.environ.get("MCP_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("MCP_PORT", "8080")))
@@ -375,12 +376,12 @@ def main(argv: list[str] | None = None) -> None:
         mcp.run("stdio")
         return
 
-    if os.environ.get(API_KEY_ENV):
+    if getenv(API_KEY_ENV):
         parser.error(
             f"{API_KEY_ENV} must not be set in --http mode: each caller sends their own key "
             "as an Authorization: Bearer header."
         )
-    if not os.environ.get(API_URL_ENV):
+    if not getenv(API_URL_ENV):
         parser.error(f"{API_URL_ENV} is required")
     try:
         config, missing = load_oauth_config()
@@ -394,7 +395,7 @@ def main(argv: list[str] | None = None) -> None:
     logging.config.dictConfig(log_config)
     oauth = None
     if config is None:
-        if any(os.environ.get(name, "").strip() for name in oauth_config.OAUTH_SETTINGS):
+        if any(getenv(name) for name in oauth_config.OAUTH_SETTINGS):
             logger.warning("OAuth sign-in is off: %s not set. Raw-key auth only.", ", ".join(missing))
         else:
             logger.info("OAuth sign-in is off (MCP_PUBLIC_URL and friends not set). Raw-key auth only.")

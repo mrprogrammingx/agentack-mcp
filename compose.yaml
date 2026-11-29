@@ -1,18 +1,18 @@
-# Hosted agentpages-mcp (HTTP mode), next to an AgentPages deployment.
-# It joins AgentPages' network as an external network, so the AgentPages compose files stay
+# Hosted agentack-mcp (HTTP mode), next to an AgenTack deployment.
+# It joins AgenTack's network as an external network, so the AgenTack compose files stay
 # unchanged: it calls the API at http://api:8000, and cloudflared reaches it at
-# agentpages-mcp:8080. Nothing is published on the host unless an override adds a port.
+# agentack-mcp:8080. Nothing is published on the host unless an override adds a port.
 #
 # Settings come from .env next to this file (see .env.example). There is no shared API key
-# here: every caller sends their own AgentPages key as an Authorization: Bearer header, or
+# here: every caller sends their own AgenTack key as an Authorization: Bearer header, or
 # signs in with an email magic link (OAuth) and gets their own key. The OAuth settings are
 # optional; without them only raw keys work (docs/DEPLOY.md).
-name: agentpages-mcp
+name: agentack-mcp
 
 services:
-  agentpages-mcp:
+  agentack-mcp:
     build: .
-    image: agentpages-mcp:local
+    image: agentack-mcp:local
     init: true # tini as PID 1 reaps zombies and forwards signals to uvicorn.
     restart: unless-stopped
     read_only: true # Immutable root filesystem; the only writable places are /tmp and the /data volume.
@@ -23,21 +23,22 @@ services:
     memswap_limit: 256m
     pids_limit: 64
     environment: # Explicit settings only, no env_file.
-      # Its own variable name, so a stdio-mode AGENTPAGES_API_URL in .env never leaks in here.
-      AGENTPAGES_API_URL: ${AGENTPAGES_INTERNAL_API_URL:-http://api:8000}
+      # Its own variable name, so a stdio-mode AGENTACK_API_URL in .env never leaks in here.
+      AGENTACK_API_URL: ${AGENTACK_INTERNAL_API_URL:-${AGENTPAGES_INTERNAL_API_URL:-http://api:8000}}
       # Host headers accepted at /mcp, comma-separated: the public hostname behind the tunnel.
       MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:?set MCP_ALLOWED_HOSTS in .env to the public hostname}
       # OAuth sign-in (email magic link) for claude.ai, ChatGPT and the Gemini app. All empty:
       # off, raw keys only. Secrets (encryption key, Resend key, internal secret): only in .env.
       MCP_PUBLIC_URL: ${MCP_PUBLIC_URL:-}
-      MCP_DB_PATH: /data/agentpages-mcp.db
+      MCP_DB_PATH: /data/agentack-mcp.db
       MCP_ENCRYPTION_KEY: ${MCP_ENCRYPTION_KEY:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       MAIL_FROM: ${MAIL_FROM:-}
       MCP_MAIL_BACKEND: ${MCP_MAIL_BACKEND:-resend}
-      # AgentPages' internal key endpoint: a separate port on agentpages_net, never public.
-      AGENTPAGES_INTERNAL_URL: ${AGENTPAGES_INTERNAL_URL:-http://api:8002}
-      AGENTPAGES_INTERNAL_SECRET: ${AGENTPAGES_INTERNAL_SECRET:-}
+      # AGENTPAGES_* names in an .env from before the rename still work as fallbacks.
+      # AgenTack's internal key endpoint: a separate port on agentpages_net, never public.
+      AGENTACK_INTERNAL_URL: ${AGENTACK_INTERNAL_URL:-${AGENTPAGES_INTERNAL_URL:-http://api:8002}}
+      AGENTACK_INTERNAL_SECRET: ${AGENTACK_INTERNAL_SECRET:-${AGENTPAGES_INTERNAL_SECRET:-}}
       # Cloudflare puts the visitor's IP here; the tunnel is the only way in, so it can be trusted.
       MCP_CLIENT_IP_HEADER: ${MCP_CLIENT_IP_HEADER:-}
     volumes:
@@ -57,7 +58,7 @@ services:
 
 networks:
   agentpages_net:
-    external: true # Created by the AgentPages compose project; start AgentPages first.
+    external: true # Created by the AgenTack compose project; start AgenTack first.
 
 volumes:
   mcp_data:
