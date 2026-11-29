@@ -9,7 +9,7 @@ documents) and calls this provider. Sign-in itself (the email magic link) is in 
   presenting an already-used refresh token revokes its whole family (every access and
   refresh token descended from the same sign-in).
 - Only SHA-256 hashes of codes and tokens are stored.
-- Raw AgentPages keys (`Bearer ap_...`) keep working at /mcp: they are recognised here and
+- Raw AgenTack keys (`Bearer ap_...`) keep working at /mcp: they are recognised here and
   passed through to the tool, never stored.
 """
 
@@ -33,11 +33,11 @@ from mcp.server.auth.provider import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
-from agentpages_mcp.config import LOOPBACK_HOSTS, OAuthConfig
-from agentpages_mcp.crypto import Crypto, DecryptError, random_token, sha256_hex
-from agentpages_mcp.store import Store
+from agentack_mcp.config import LOOPBACK_HOSTS, OAuthConfig
+from agentack_mcp.crypto import Crypto, DecryptError, random_token, sha256_hex
+from agentack_mcp.store import Store
 
-logger = logging.getLogger("agentpages_mcp.oauth")
+logger = logging.getLogger("agentack_mcp.oauth")
 
 SCOPE = "publish"
 CODE_TTL = 5 * 60
@@ -53,7 +53,7 @@ MAX_CLIENT_NAME = 100
 
 
 class AccountAccessToken(AccessToken):
-    account_id: int | None = None  # None: a raw AgentPages key, passed through as is
+    account_id: int | None = None  # None: a raw AgenTack key, passed through as is
 
 
 class AccountAuthorizationCode(AuthorizationCode):
@@ -79,7 +79,7 @@ def same_resource(requested: str, expected: str) -> bool:
     return requested.rstrip("/").lower() == expected.rstrip("/").lower()
 
 
-class AgentPagesOAuthProvider:
+class AgenTackOAuthProvider:
     """Implements mcp.server.auth.provider.OAuthAuthorizationServerProvider."""
 
     def __init__(self, config: OAuthConfig, store: Store, crypto: Crypto, clock: Callable[[], float] = time.time) -> None:
@@ -266,7 +266,7 @@ class AgentPagesOAuthProvider:
 
     async def load_access_token(self, token: str) -> AccountAccessToken | None:
         if token.startswith(RAW_KEY_PREFIX):
-            # A raw AgentPages key: the API checks it on every call, as before OAuth.
+            # A raw AgenTack key: the API checks it on every call, as before OAuth.
             return AccountAccessToken(
                 token=token, client_id="", scopes=[SCOPE], resource=self.config.resource_url, account_id=None
             )
@@ -283,8 +283,8 @@ class AgentPagesOAuthProvider:
             account_id=row["account_id"],
         )
 
-    def agentpages_key(self, account_id: int) -> str | None:
-        """The account's AgentPages key, decrypted, or None."""
+    def agentack_key(self, account_id: int) -> str | None:
+        """The account's AgenTack key, decrypted, or None."""
         row = self.store.one("SELECT email_hash, key_enc FROM accounts WHERE id = ?", account_id)
         if row is None:
             return None

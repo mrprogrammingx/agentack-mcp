@@ -8,17 +8,17 @@ import pytest
 import respx
 from mcp import Client
 
-from agentpages_mcp.server import mcp
+from agentack_mcp.server import mcp
 
-API_URL = "http://agentpages.test"
+API_URL = "http://agentack.test"
 API_KEY = "ap_test_secret_key_123"
 FILES = [{"path": "index.html", "content": "<h1>Hi</h1>", "encoding": "utf8"}]
 
 
 @pytest.fixture
 def env(monkeypatch):
-    monkeypatch.setenv("AGENTPAGES_API_URL", API_URL)
-    monkeypatch.setenv("AGENTPAGES_API_KEY", API_KEY)
+    monkeypatch.setenv("AGENTACK_API_URL", API_URL)
+    monkeypatch.setenv("AGENTACK_API_KEY", API_KEY)
 
 
 def call(arguments: dict):
@@ -145,26 +145,26 @@ def test_connection_error_is_a_tool_error(env):
 
 @respx.mock
 def test_missing_env_vars_is_a_tool_error(monkeypatch):
-    monkeypatch.delenv("AGENTPAGES_API_URL", raising=False)
-    monkeypatch.delenv("AGENTPAGES_API_KEY", raising=False)
+    monkeypatch.delenv("AGENTACK_API_URL", raising=False)
+    monkeypatch.delenv("AGENTACK_API_KEY", raising=False)
     route = respx.post(f"{API_URL}/v1/sites")
 
     result, text = call({"files": FILES})
 
     assert result.is_error
-    assert "AGENTPAGES_API_URL" in text and "AGENTPAGES_API_KEY" in text
+    assert "AGENTACK_API_URL" in text and "AGENTACK_API_KEY" in text
     assert not route.called
 
 
 @respx.mock
 def test_missing_key_only(monkeypatch):
-    monkeypatch.setenv("AGENTPAGES_API_URL", API_URL)
-    monkeypatch.delenv("AGENTPAGES_API_KEY", raising=False)
+    monkeypatch.setenv("AGENTACK_API_URL", API_URL)
+    monkeypatch.delenv("AGENTACK_API_KEY", raising=False)
 
     result, text = call({"files": FILES})
 
     assert result.is_error
-    assert "AGENTPAGES_API_KEY" in text and "AGENTPAGES_API_URL" not in text
+    assert "AGENTACK_API_KEY" in text and "AGENTACK_API_URL" not in text
 
 
 @respx.mock

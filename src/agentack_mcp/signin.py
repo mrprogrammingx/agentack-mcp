@@ -7,8 +7,8 @@
    stored hashed, single use, 15 minutes, bound to the pending request and to this browser.
    At most 3 links per email and 10 per IP per hour.
 3. GET /auth/verify only shows a confirm button, because mail scanners open links. POST
-   /auth/verify uses up the link, finds the account's AgentPages key (stored encrypted, or
-   fetched from AgentPages' internal endpoint and stored), issues the authorization code
+   /auth/verify uses up the link, finds the account's AgenTack key (stored encrypted, or
+   fetched from AgenTack's internal endpoint and stored), issues the authorization code
    and redirects to the client.
 
 The link only works in the browser that asked for it (an HttpOnly cookie set on the
@@ -37,12 +37,12 @@ from starlette.requests import Request
 from starlette.responses import PlainTextResponse, RedirectResponse, Response
 from starlette.routing import Route
 
-from agentpages_mcp.client import AccountKeyError, key_is_valid, request_account_key
-from agentpages_mcp.crypto import random_token, sha256_hex
-from agentpages_mcp.mail import Mailer, MailError
-from agentpages_mcp.oauth import AgentPagesOAuthProvider
+from agentack_mcp.client import AccountKeyError, key_is_valid, request_account_key
+from agentack_mcp.crypto import random_token, sha256_hex
+from agentack_mcp.mail import Mailer, MailError
+from agentack_mcp.oauth import AgenTackOAuthProvider
 
-logger = logging.getLogger("agentpages_mcp.signin")
+logger = logging.getLogger("agentack_mcp.signin")
 
 LINK_TTL = 15 * 60
 LINKS_PER_EMAIL_PER_HOUR = 3
@@ -50,7 +50,7 @@ LINKS_PER_IP_PER_HOUR = 10
 HOUR = 3600
 COOKIE = "ap_signin"
 MAX_FORM_BYTES = 8 * 1024
-EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")  # the same rule as AgentPages
+EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")  # the same rule as AgenTack
 MAX_EMAIL_LENGTH = 254
 
 CSP = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'"
@@ -113,7 +113,7 @@ def page(title: str, body: str, *, status: int = 200, form_action: str | None = 
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         "<meta name=\"robots\" content=\"noindex, nofollow\">"
-        f"<title>{html.escape(title)} · AgentPages</title>"
+        f"<title>{html.escape(title)} · AgenTack</title>"
         "<link rel=\"stylesheet\" href=\"/auth/style.css\"></head>"
         f"<body><main>{body}</main></body></html>"
     )
@@ -131,7 +131,7 @@ def notice(title: str, message: str, status: int) -> Response:
     return page(title, f"<h1>{_e(title)}</h1><p>{message}</p>", status=status)
 
 
-START_AGAIN = "Go back to the app you were connecting and connect AgentPages again."
+START_AGAIN = "Go back to the app you were connecting and connect AgenTack again."
 
 
 def expired_request() -> Response:
@@ -168,7 +168,7 @@ def too_many() -> Response:
 
 
 class SignIn:
-    def __init__(self, provider: AgentPagesOAuthProvider, mailer: Mailer, api_url: str) -> None:
+    def __init__(self, provider: AgenTackOAuthProvider, mailer: Mailer, api_url: str) -> None:
         self.provider = provider
         self.store = provider.store
         self.crypto = provider.crypto
@@ -229,8 +229,8 @@ class SignIn:
         csrf = self.crypto.csrf_token("login", handle, browser)
         error_html = f"<p class=\"error\" role=\"alert\">{_e(error)}</p>" if error else ""
         body = (
-            "<h1>Sign in to AgentPages</h1>"
-            f"<p><strong>{_e(name)}</strong> will publish websites with your AgentPages account.</p>"
+            "<h1>Sign in to AgenTack</h1>"
+            f"<p><strong>{_e(name)}</strong> will publish websites with your AgenTack account.</p>"
             f"<p class=\"muted\">You'll return to {_e(host)} afterwards.</p>"
             f"{error_html}"
             "<form method=\"post\" action=\"/auth/login\">"
@@ -326,7 +326,7 @@ class SignIn:
         csrf = self.crypto.csrf_token("verify", link["token_hash"], browser)
         body = (
             f"<h1>Sign in to {_e(name)}?</h1>"
-            f"<p><strong>{_e(name)}</strong> will publish websites with your AgentPages account.</p>"
+            f"<p><strong>{_e(name)}</strong> will publish websites with your AgenTack account.</p>"
             f"<p class=\"muted\">You'll return to {_e(host)}. If you didn't start this, close this page.</p>"
             "<form method=\"post\" action=\"/auth/verify\">"
             f"<input type=\"hidden\" name=\"token\" value=\"{_e(token)}\">"
@@ -358,7 +358,7 @@ class SignIn:
             link = conn.execute("SELECT * FROM magic_links WHERE token_hash = ?", (token_hash,)).fetchone()
             if claimed != 1 or link is None:
                 return bad_link()
-            # The address is needed once more (for AgentPages); then it is gone from this row.
+            # The address is needed once more (for AgenTack); then it is gone from this row.
             email = self.crypto.decrypt(link["email_enc"], f"magic-email:{token_hash}")
             conn.execute("UPDATE magic_links SET email_enc = '' WHERE token_hash = ?", (token_hash,))
             pending = conn.execute(
@@ -373,8 +373,8 @@ class SignIn:
         except AccountKeyError as exc:
             logger.error("sign-in could not get the account key: %s", exc.code)
             if exc.code == "key_revoked":
-                return notice("This account is disabled", "Its key was revoked. Contact the AgentPages operator.", 403)
-            return notice("Sign-in couldn't be finished", f"AgentPages didn't answer. {START_AGAIN}", 502)
+                return notice("This account is disabled", "Its key was revoked. Contact the AgenTack operator.", 403)
+            return notice("Sign-in couldn't be finished", f"AgenTack didn't answer. {START_AGAIN}", 502)
         params = json.loads(pending["params_json"])
         code = self.provider.issue_code(pending["client_id"], account_id, params)
         logger.info("sign-in completed")
@@ -382,15 +382,15 @@ class SignIn:
         return RedirectResponse(target, status_code=303, headers=PAGE_HEADERS)
 
     async def _account(self, email: str, email_hash: str) -> int:
-        """The account's id, with a usable AgentPages key stored. A stored key is reused; a
-        new one (or a stored one AgentPages no longer accepts) comes from the internal
+        """The account's id, with a usable AgenTack key stored. A stored key is reused; a
+        new one (or a stored one AgenTack no longer accepts) comes from the internal
         endpoint, which rotates any key the email had."""
         lock = self._email_locks.setdefault(email_hash, asyncio.Lock())
         async with lock:
             now = self.provider.now()
             row = self.store.one("SELECT id FROM accounts WHERE email_hash = ?", email_hash)
             if row is not None:
-                key = self.provider.agentpages_key(row["id"])
+                key = self.provider.agentack_key(row["id"])
                 if key is not None and await key_is_valid(self.api_url, key) is not False:
                     with self.store.write() as conn:
                         conn.execute("UPDATE accounts SET last_login_at = ? WHERE id = ?", (now, row["id"]))
@@ -404,5 +404,5 @@ class SignIn:
                     (email_hash, key_enc, now, now),
                 )
                 account_id = conn.execute("SELECT id FROM accounts WHERE email_hash = ?", (email_hash,)).fetchone()["id"]
-            logger.info("account %d has a new AgentPages key", account_id)
+            logger.info("account %d has a new AgenTack key", account_id)
             return int(account_id)

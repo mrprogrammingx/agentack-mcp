@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# agentpages-mcp in HTTP mode (Streamable HTTP at /mcp). Same layout as the AgentPages image.
+# agentack-mcp in HTTP mode (Streamable HTTP at /mcp). Same layout as the AgenTack image.
 
 # --- Build stage: the locked dependencies and the project, non-editable, in /app/.venv. ---
 FROM python:3.12-slim AS builder
@@ -27,9 +27,9 @@ FROM python:3.12-slim
 
 # /data is owned by the runtime user, so a fresh named volume mounted there copies that
 # ownership on first use (the SQLite database for OAuth lives there).
-RUN groupadd --gid 10001 agentpages \
+RUN groupadd --gid 10001 agentack \
     && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent \
-        --shell /usr/sbin/nologin agentpages \
+        --shell /usr/sbin/nologin agentack \
     && mkdir -p /data && chown 10001:10001 /data
 
 COPY --from=builder /app/.venv /app/.venv
@@ -40,4 +40,4 @@ ENV PATH=/app/.venv/bin:$PATH \
 
 USER 10001:10001
 EXPOSE 8080
-CMD ["agentpages-mcp", "--http", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["agentack-mcp", "--http", "--host", "0.0.0.0", "--port", "8080"]

@@ -1,7 +1,7 @@
 """HTTP mode (--http): a real Streamable HTTP MCP client against the ASGI app, in-process.
 
 The MCP client speaks httpx2 through an ASGI transport, so respx (which mocks httpx) only
-intercepts the server's calls to the AgentPages API.
+intercepts the server's calls to the AgenTack API.
 """
 
 import asyncio
@@ -14,9 +14,9 @@ import respx
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
-from agentpages_mcp.server import http_app, main
+from agentack_mcp.server import http_app, main
 
-API_URL = "http://agentpages.test"
+API_URL = "http://agentack.test"
 CALLER_KEY = "ap_caller_key_456"
 ENV_KEY = "ap_env_key_must_not_be_used"
 FILES = [{"path": "index.html", "content": "<h1>Hi</h1>"}]
@@ -25,8 +25,8 @@ CREATED = {"id": "s_1", "slug": "coffee", "url": "https://sites.test/s/coffee/",
 
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
-    monkeypatch.setenv("AGENTPAGES_API_URL", API_URL)
-    monkeypatch.delenv("AGENTPAGES_API_KEY", raising=False)
+    monkeypatch.setenv("AGENTACK_API_URL", API_URL)
+    monkeypatch.delenv("AGENTACK_API_KEY", raising=False)
 
 
 def call(headers: dict, arguments: dict | None = None, *, app=None, host: str = "mcp.test"):
@@ -64,7 +64,7 @@ def test_caller_key_is_forwarded_as_bearer():
 
 @respx.mock
 def test_env_key_is_never_used_over_http(monkeypatch):
-    monkeypatch.setenv("AGENTPAGES_API_KEY", ENV_KEY)
+    monkeypatch.setenv("AGENTACK_API_KEY", ENV_KEY)
     route = respx.post(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(201, json=CREATED))
 
     _, result, text = call({}, {"files": FILES})
@@ -135,7 +135,7 @@ def test_allowed_hosts_accepts_configured_host():
 
 
 def test_http_mode_refuses_to_start_with_a_shared_key(monkeypatch, capsys):
-    monkeypatch.setenv("AGENTPAGES_API_KEY", ENV_KEY)
+    monkeypatch.setenv("AGENTACK_API_KEY", ENV_KEY)
 
     with pytest.raises(SystemExit):
         main(["--http"])
@@ -146,12 +146,12 @@ def test_http_mode_refuses_to_start_with_a_shared_key(monkeypatch, capsys):
 
 
 def test_http_mode_requires_the_api_url(monkeypatch, capsys):
-    monkeypatch.delenv("AGENTPAGES_API_URL", raising=False)
+    monkeypatch.delenv("AGENTACK_API_URL", raising=False)
 
     with pytest.raises(SystemExit):
         main(["--http"])
 
-    assert "AGENTPAGES_API_URL is required" in capsys.readouterr().err
+    assert "AGENTACK_API_URL is required" in capsys.readouterr().err
 
 
 def test_http_mode_starts_uvicorn_with_allowed_hosts(monkeypatch):

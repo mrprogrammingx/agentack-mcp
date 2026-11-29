@@ -14,10 +14,10 @@ from typing import Protocol
 
 import httpx
 
-logger = logging.getLogger("agentpages_mcp.mail")
+logger = logging.getLogger("agentack_mcp.mail")
 
 RESEND_URL = "https://api.resend.com/emails"
-SUBJECT = "Sign in to AgentPages"
+SUBJECT = "Sign in to AgenTack"
 MAIL_TIMEOUT = 10.0
 
 
@@ -28,7 +28,7 @@ class MailError(Exception):
 def render(link: str, minutes: int) -> tuple[str, str]:
     """(text, html) bodies of the sign-in email."""
     text = (
-        "Sign in to AgentPages\n\n"
+        "Sign in to AgenTack\n\n"
         f"Open this link to sign in:\n{link}\n\n"
         f"The link expires in {minutes} minutes and works once.\n\n"
         "If you didn't ask to sign in, ignore this email: nothing happens without the link.\n"
@@ -36,7 +36,7 @@ def render(link: str, minutes: int) -> tuple[str, str]:
     safe = html.escape(link, quote=True)
     body = (
         "<!doctype html><html><body style=\"font-family:sans-serif;line-height:1.5;color:#111\">"
-        "<p><strong>Sign in to AgentPages</strong></p>"
+        "<p><strong>Sign in to AgenTack</strong></p>"
         f"<p><a href=\"{safe}\">Sign in</a></p>"
         f"<p style=\"color:#555\">Or paste this link into your browser:<br>{safe}</p>"
         f"<p style=\"color:#555\">The link expires in {minutes} minutes and works once.</p>"
@@ -79,4 +79,4 @@ class ConsoleMailer:
     """Local testing only: prints the link instead of sending it."""
 
     async def send_sign_in(self, to: str, link: str, minutes: int) -> None:
-        print(f"[agentpages-mcp console mail] {SUBJECT}: {link} (expires in {minutes} minutes)", file=sys.stderr, flush=True)
+        print(f"[agentack-mcp console mail] {SUBJECT}: {link} (expires in {minutes} minutes)", file=sys.stderr, flush=True)

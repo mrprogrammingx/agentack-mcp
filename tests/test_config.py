@@ -9,26 +9,26 @@ import os
 
 import pytest
 
-from agentpages_mcp import server
-from agentpages_mcp.config import ConfigError, load_oauth_config
-from agentpages_mcp.mail import ConsoleMailer, ResendMailer, render
+from agentack_mcp import server
+from agentack_mcp.config import ConfigError, load_oauth_config
+from agentack_mcp.mail import ConsoleMailer, ResendMailer, render
 
 KEY = base64.b64encode(os.urandom(32)).decode()
 FULL = {
-    "MCP_PUBLIC_URL": "https://agentpages-mcp.example.com/",
+    "MCP_PUBLIC_URL": "https://agentack-mcp.example.com/",
     "MCP_ENCRYPTION_KEY": KEY,
     "RESEND_API_KEY": "re_secret_value",
-    "MAIL_FROM": "AgentPages <noreply@example.com>",
-    "AGENTPAGES_INTERNAL_SECRET": "internal-secret-value-0123456789abcdef",
+    "MAIL_FROM": "AgenTack <noreply@example.com>",
+    "AGENTACK_INTERNAL_SECRET": "internal-secret-value-0123456789abcdef",
 }
 
 
 def test_full_config():
     config, missing = load_oauth_config(FULL)
     assert missing == []
-    assert config.public_url == "https://agentpages-mcp.example.com"
-    assert config.resource_url == "https://agentpages-mcp.example.com/mcp"
-    assert config.db_path == "/data/agentpages-mcp.db"
+    assert config.public_url == "https://agentack-mcp.example.com"
+    assert config.resource_url == "https://agentack-mcp.example.com/mcp"
+    assert config.db_path == "/data/agentack-mcp.db"
     assert config.internal_url == "http://api:8002"
     assert config.mail_backend == "resend" and config.secure_cookies
     assert len(config.encryption_key) == 32
@@ -40,7 +40,7 @@ def test_full_config():
 def test_missing_settings_turn_oauth_off():
     config, missing = load_oauth_config({})
     assert config is None
-    assert set(missing) == {"MCP_PUBLIC_URL", "MCP_ENCRYPTION_KEY", "RESEND_API_KEY", "MAIL_FROM", "AGENTPAGES_INTERNAL_SECRET"}
+    assert set(missing) == {"MCP_PUBLIC_URL", "MCP_ENCRYPTION_KEY", "RESEND_API_KEY", "MAIL_FROM", "AGENTACK_INTERNAL_SECRET"}
     config, missing = load_oauth_config({k: v for k, v in FULL.items() if k != "RESEND_API_KEY"})
     assert config is None and missing == ["RESEND_API_KEY"]
 
@@ -50,11 +50,11 @@ def test_missing_settings_turn_oauth_off():
     [
         ("MCP_ENCRYPTION_KEY", "too-short"),
         ("MCP_ENCRYPTION_KEY", base64.b64encode(os.urandom(16)).decode()),
-        ("MCP_PUBLIC_URL", "http://agentpages-mcp.example.com"),
-        ("MCP_PUBLIC_URL", "https://agentpages-mcp.example.com/mcp"),
-        ("MCP_PUBLIC_URL", "agentpages-mcp.example.com"),
+        ("MCP_PUBLIC_URL", "http://agentack-mcp.example.com"),
+        ("MCP_PUBLIC_URL", "https://agentack-mcp.example.com/mcp"),
+        ("MCP_PUBLIC_URL", "agentack-mcp.example.com"),
         ("MCP_MAIL_BACKEND", "smtp"),
-        ("AGENTPAGES_INTERNAL_URL", "api:8002"),
+        ("AGENTACK_INTERNAL_URL", "api:8002"),
     ],
 )
 def test_invalid_settings_are_errors_that_never_echo_the_value(name, value):
@@ -77,7 +77,7 @@ def test_console_mail_only_for_a_localhost_public_url():
     config, missing = load_oauth_config(local)
     assert missing == [] and config.mail_backend == "console" and not config.secure_cookies
     with pytest.raises(ConfigError, match="localhost"):
-        load_oauth_config({**local, "MCP_PUBLIC_URL": "https://agentpages-mcp.example.com"})
+        load_oauth_config({**local, "MCP_PUBLIC_URL": "https://agentack-mcp.example.com"})
 
 
 def test_console_mailer_prints_the_link_but_not_the_address(capsys):
@@ -110,9 +110,9 @@ def test_access_log_drops_query_strings():
 
 @pytest.fixture
 def no_oauth_env(monkeypatch):
-    for name in (*FULL, "MCP_MAIL_BACKEND", "MCP_ALLOWED_HOSTS", "AGENTPAGES_API_KEY"):
+    for name in (*FULL, "MCP_MAIL_BACKEND", "MCP_ALLOWED_HOSTS", "AGENTACK_API_KEY"):
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("AGENTPAGES_API_URL", "http://agentpages.test")
+    monkeypatch.setenv("AGENTACK_API_URL", "http://agentack.test")
 
 
 def _start(monkeypatch, caplog):
@@ -121,7 +121,7 @@ def _start(monkeypatch, caplog):
     started = {}
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: started.update(app=app, **kw))
     monkeypatch.setattr(logging.config, "dictConfig", lambda config: None)  # keep caplog's handlers
-    caplog.set_level(logging.INFO, logger="agentpages_mcp")
+    caplog.set_level(logging.INFO, logger="agentack_mcp")
     server.main(["--http", "--host", "0.0.0.0"])
     return started
 
@@ -133,7 +133,7 @@ def test_http_mode_without_oauth_says_so(no_oauth_env, monkeypatch, caplog):
 
 
 def test_http_mode_with_partial_oauth_warns_with_names_only(no_oauth_env, monkeypatch, caplog):
-    monkeypatch.setenv("MCP_PUBLIC_URL", "https://agentpages-mcp.example.com")
+    monkeypatch.setenv("MCP_PUBLIC_URL", "https://agentack-mcp.example.com")
     monkeypatch.setenv("RESEND_API_KEY", "re_secret_value")
     _start(monkeypatch, caplog)
     warning = [r for r in caplog.records if r.levelno == logging.WARNING][0].getMessage()
@@ -170,3 +170,16 @@ def test_delete_account_needs_a_valid_email_and_database(no_oauth_env, monkeypat
     with pytest.raises(SystemExit) as exc:
         server.main(["delete-account", "a@example.org"])
     assert exc.value.code == 2 and "no database" in capsys.readouterr().err
+
+
+def test_settings_from_before_the_rename_still_work():
+    env = {name.replace("AGENTACK_", "AGENTPAGES_"): value for name, value in FULL.items()}
+    config, missing = load_oauth_config(env)
+    assert missing == []
+    assert config.internal_secret == FULL["AGENTACK_INTERNAL_SECRET"]
+
+
+def test_the_new_name_wins_over_the_old_one():
+    env = {**FULL, "AGENTPAGES_INTERNAL_SECRET": "old-secret-value"}
+    config, _ = load_oauth_config(env)
+    assert config.internal_secret == FULL["AGENTACK_INTERNAL_SECRET"]

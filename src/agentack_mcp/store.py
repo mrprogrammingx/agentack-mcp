@@ -2,7 +2,7 @@
 
 Nothing secret is stored in a usable form:
 - codes, access and refresh tokens, magic links and pending-authorization handles: SHA-256;
-- AgentPages keys, registered clients and a pending link's email: AES-GCM (crypto.py);
+- AgenTack keys, registered clients and a pending link's email: AES-GCM (crypto.py);
 - accounts are keyed by an HMAC of the email; client IPs (rate limits) by an HMAC too.
 
 Every write runs in its own short transaction (BEGIN IMMEDIATE). Times are Unix seconds.

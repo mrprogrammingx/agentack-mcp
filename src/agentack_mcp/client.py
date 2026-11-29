@@ -1,8 +1,8 @@
-"""A thin HTTP client for the AgentPages API.
+"""A thin HTTP client for the AgenTack API.
 
 This module has no MCP code, so it can be reused and tested on its own. It does no
-validation of its own: the AgentPages API is the single source of truth for what a
-valid site is, and its errors are passed through as `AgentPagesAPIError`.
+validation of its own: the AgenTack API is the single source of truth for what a
+valid site is, and its errors are passed through as `AgenTackAPIError`.
 """
 
 from __future__ import annotations
@@ -13,21 +13,23 @@ from typing import Any
 
 import httpx
 
+from agentack_mcp.env import getenv
+
 DEFAULT_TIMEOUT = 30.0
 
-API_URL_ENV = "AGENTPAGES_API_URL"
-API_KEY_ENV = "AGENTPAGES_API_KEY"
+API_URL_ENV = "AGENTACK_API_URL"
+API_KEY_ENV = "AGENTACK_API_KEY"
 
 
-class AgentPagesError(Exception):
+class AgenTackError(Exception):
     """Base class for every error this client raises."""
 
 
-class ConfigError(AgentPagesError):
+class ConfigError(AgenTackError):
     """A required environment variable is missing."""
 
 
-class AgentPagesAPIError(AgentPagesError):
+class AgenTackAPIError(AgenTackError):
     """The API answered with an error body: `{"error": {"code": ..., "message": ...}}`."""
 
     def __init__(self, code: str, message: str, status_code: int) -> None:
@@ -37,7 +39,7 @@ class AgentPagesAPIError(AgentPagesError):
         self.status_code = status_code
 
 
-class AgentPagesNetworkError(AgentPagesError):
+class AgenTackNetworkError(AgenTackError):
     """The API could not be reached, or did not answer in time."""
 
 
@@ -50,19 +52,19 @@ class Site:
 
 
 @dataclass(frozen=True)
-class AgentPagesClient:
+class AgenTackClient:
     api_url: str
     api_key: str
     timeout: float = DEFAULT_TIMEOUT
 
     def __repr__(self) -> str:  # never show the key, even in a traceback
-        return f"AgentPagesClient(api_url={self.api_url!r}, api_key='***', timeout={self.timeout!r})"
+        return f"AgenTackClient(api_url={self.api_url!r}, api_key='***', timeout={self.timeout!r})"
 
     @classmethod
-    def from_env(cls, timeout: float = DEFAULT_TIMEOUT) -> AgentPagesClient:
-        """Build a client from AGENTPAGES_API_URL and AGENTPAGES_API_KEY."""
-        api_url = os.environ.get(API_URL_ENV, "").strip()
-        api_key = os.environ.get(API_KEY_ENV, "").strip()
+    def from_env(cls, timeout: float = DEFAULT_TIMEOUT) -> AgenTackClient:
+        """Build a client from AGENTACK_API_URL and AGENTACK_API_KEY."""
+        api_url = getenv(API_URL_ENV)
+        api_key = getenv(API_KEY_ENV)
         missing = [name for name, value in ((API_URL_ENV, api_url), (API_KEY_ENV, api_key)) if not value]
         if missing:
             raise ConfigError(
@@ -72,9 +74,9 @@ class AgentPagesClient:
         return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout)
 
     @classmethod
-    def from_env_with_key(cls, api_key: str, timeout: float = DEFAULT_TIMEOUT) -> AgentPagesClient:
-        """Build a client from AGENTPAGES_API_URL and a key supplied by the caller (not the environment)."""
-        api_url = os.environ.get(API_URL_ENV, "").strip()
+    def from_env_with_key(cls, api_key: str, timeout: float = DEFAULT_TIMEOUT) -> AgenTackClient:
+        """Build a client from AGENTACK_API_URL and a key supplied by the caller (not the environment)."""
+        api_url = getenv(API_URL_ENV)
         if not api_url:
             raise ConfigError(f"the server is misconfigured: {API_URL_ENV} is not set.")
         return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout)
@@ -89,12 +91,12 @@ class AgentPagesClient:
                     json={"files": files},
                 )
         except httpx.TimeoutException as exc:
-            raise AgentPagesNetworkError(
-                f"timeout: AgentPages API at {self.api_url} did not answer within {self.timeout:g} s"
+            raise AgenTackNetworkError(
+                f"timeout: AgenTack API at {self.api_url} did not answer within {self.timeout:g} s"
             ) from exc
         except httpx.HTTPError as exc:
-            raise AgentPagesNetworkError(
-                f"network_error: could not reach AgentPages API at {self.api_url} ({type(exc).__name__})"
+            raise AgenTackNetworkError(
+                f"network_error: could not reach AgenTack API at {self.api_url} ({type(exc).__name__})"
             ) from exc
 
         if response.status_code == 201:
@@ -103,26 +105,26 @@ class AgentPagesClient:
         raise _api_error(response, self.api_url)
 
 
-def _api_error(response: httpx.Response, api_url: str) -> AgentPagesAPIError:
+def _api_error(response: httpx.Response, api_url: str) -> AgenTackAPIError:
     try:
         error = response.json()["error"]
-        return AgentPagesAPIError(str(error["code"]), str(error["message"]), response.status_code)
+        return AgenTackAPIError(str(error["code"]), str(error["message"]), response.status_code)
     except (ValueError, KeyError, TypeError):
-        # Not an AgentPages error body (e.g. a proxy page or another app on that port):
-        # name the URL tried, since a wrong AGENTPAGES_API_URL is the usual cause.
-        return AgentPagesAPIError(
+        # Not an AgenTack error body (e.g. a proxy page or another app on that port):
+        # name the URL tried, since a wrong AGENTACK_API_URL is the usual cause.
+        return AgenTackAPIError(
             f"http_{response.status_code}",
             f"unexpected response from {response.request.method} {response.request.url} "
-            f"({response.reason_phrase or 'no reason'}); is AGENTPAGES_API_URL ({api_url}) "
-            "the AgentPages API base URL?",
+            f"({response.reason_phrase or 'no reason'}); is AGENTACK_API_URL ({api_url}) "
+            "the AgenTack API base URL?",
             response.status_code,
         )
 
 
-# Sign-in (HTTP mode with OAuth): the AgentPages internal key endpoint, and a key check.
+# Sign-in (HTTP mode with OAuth): the AgenTack internal key endpoint, and a key check.
 
 
-class AccountKeyError(AgentPagesError):
+class AccountKeyError(AgenTackError):
     """The internal key endpoint refused or failed. `code` is the API's error code, or
     network_error / http_<status>; the message never holds the email or a key."""
 
