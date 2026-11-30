@@ -26,6 +26,9 @@ import respx
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
 
+from mcp.server.auth.provider import construct_redirect_uri
+
+from agentack_mcp import signin
 from agentack_mcp.config import OAuthConfig
 from agentack_mcp.server import build_oauth, http_app
 
@@ -41,6 +44,13 @@ RAW_KEY = "ap_" + "R" * 43
 REDIRECT = "https://client.test/callback"
 CSP = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'"
 FILES = [{"path": "index.html", "content": "<h1>Hi</h1>"}]
+KEPT_ACCOUNT = {
+    "kind": "kept", "expires_at": None, "sites": {"used": 3, "limit": 3}, "updates": {"used": 4, "limit": 10},
+    "uploads": {"max_files": 20, "max_file_bytes": 524288, "max_site_bytes": 2097152, "file_types": ["css", "html"],
+                "rules": "https://example.com/rules"},
+    "next_step": "This key has the free-trial limits. To have them lifted, email help@example.com.",
+    "contact": "help@example.com",
+}
 CREATED = {"id": "s_1", "slug": "coffee", "url": "https://sites.test/s/coffee/", "version": 1}
 
 
@@ -70,6 +80,32 @@ def hidden(html: str) -> dict[str, str]:
     parser = Hidden()
     parser.feed(html)
     return parser.fields
+
+
+class SignedIn(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: list[str] = []
+        self.refresh: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "a" and a.get("class") == "button":
+            self.links.append(a["href"])
+        if tag == "meta" and a.get("http-equiv") == "refresh":
+            self.refresh.append(a["content"])
+
+
+def continue_url(r) -> str:
+    """The signed-in page's Continue link (what the 303 Location used to be). The meta
+    refresh goes to the same URL."""
+    assert r.status_code == 200, r.text
+    assert "You're signed in" in r.text
+    parser = SignedIn()
+    parser.feed(r.text)
+    assert len(parser.links) == 1 and len(parser.refresh) == 1
+    assert parser.refresh[0] == f"3;url={parser.links[0]}"
+    return parser.links[0]
 
 
 def pkce() -> tuple[str, str]:
@@ -113,6 +149,7 @@ def mocks():
         )
         router.check = router.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": []}))
         router.publish = router.post(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(201, json=CREATED))
+        router.account = router.get(f"{API_URL}/v1/account").mock(return_value=httpx.Response(200, json=KEPT_ACCOUNT))
         yield router
 
 
@@ -180,8 +217,7 @@ class Harness:
         r = await self.submit_email(fields, email)
         assert r.status_code == 200 and "Check your email" in r.text, r.text
         r = await self.confirm(self.last_link())
-        assert r.status_code == 303, r.text
-        location = urlsplit(r.headers["location"])
+        location = urlsplit(continue_url(r))
         assert f"{location.scheme}://{location.netloc}{location.path}" == REDIRECT
         query = parse_qs(location.query)
         assert query["state"] == ["state-123"]
@@ -199,14 +235,14 @@ class Harness:
     async def tokens(self, email: str = EMAIL) -> dict:
         return await self.exchange(*await self.sign_in(email))
 
-    async def mcp(self, bearer: str | None, call: bool = True):
+    async def mcp(self, bearer: str | None, call: bool = True, tool: str = "create_website"):
         headers = {"Authorization": f"Bearer {bearer}"} if bearer else {}
         http = httpx2.AsyncClient(transport=httpx2.ASGITransport(app=self.app), base_url=PUBLIC, headers=headers)
         async with http, Client(streamable_http_client(f"{PUBLIC}/mcp", http_client=http)) as client:
             tools = await client.list_tools()
             if not call:
                 return tools, None
-            result = await client.call_tool("create_website", {"files": FILES})
+            result = await client.call_tool(tool, {"files": FILES} if tool == "create_website" else {})
         return tools, result
 
 
@@ -355,7 +391,7 @@ def test_full_flow_publishes_with_the_accounts_key(config, clock, mocks):
     tokens, tools, result = run(config, clock, mocks, scenario)
     assert tokens["token_type"] == "Bearer" and tokens["expires_in"] == 3600 and tokens["scope"] == "publish"
     assert tokens["access_token"].startswith("apm_at_") and tokens["refresh_token"].startswith("apm_rt_")
-    assert [t.name for t in tools.tools] == ["create_website"]
+    assert [t.name for t in tools.tools] == ["create_website", "account_status"]
     assert not result.is_error and "https://sites.test/s/coffee/" in text_of(result)
     assert mocks.publish.calls.last.request.headers["Authorization"] == f"Bearer {ACCOUNT_KEY}"
     # The internal endpoint got the verified email and the internal secret.
@@ -589,7 +625,7 @@ def test_a_magic_link_works_once(config, clock, mocks):
         return first, again_get, again_post
 
     first, again_get, again_post = run(config, clock, mocks, scenario)
-    assert first.status_code == 303
+    assert continue_url(first)
     assert again_get.status_code == 400 and "work any more" in again_get.text
     assert again_post.status_code == 400
     assert mocks.internal.call_count == 1
@@ -622,7 +658,7 @@ def test_opening_the_link_does_not_use_it(config, clock, mocks):
         return page, await h.http.post("/auth/verify", data=hidden(page.text))
 
     page, post = run(config, clock, mocks, scenario)
-    assert "Sign in to Test Client?" in page.text and post.status_code == 303
+    assert "Sign in to Test Client?" in page.text and continue_url(post)
     # The confirm page may submit to the client's origin (its redirect follows the POST).
     assert page.headers["content-security-policy"] == CSP.replace("form-action 'self'", "form-action 'self' https://client.test")
 
@@ -727,7 +763,7 @@ def test_csrf_is_checked_on_every_form(config, clock, mocks):
     bad_login, no_csrf, no_cookie, bad_verify, good = run(config, clock, mocks, scenario)
     for r in (bad_login, no_csrf, no_cookie, bad_verify):
         assert r.status_code == 400 and "form has expired" in r.text
-    assert good.status_code == 303
+    assert continue_url(good)
     assert mocks.resend.call_count == 1
 
 
@@ -789,7 +825,7 @@ def test_raw_agentack_keys_still_work(config, clock, mocks):
         return await h.mcp(RAW_KEY)
 
     tools, result = run(config, clock, mocks, scenario)
-    assert [t.name for t in tools.tools] == ["create_website"]
+    assert [t.name for t in tools.tools] == ["create_website", "account_status"]
     assert not result.is_error
     assert mocks.publish.calls.last.request.headers["Authorization"] == f"Bearer {RAW_KEY}"
     assert RAW_KEY not in result.model_dump_json()
@@ -846,7 +882,7 @@ def test_no_secret_reaches_the_logs_or_the_pages(config, clock, mocks, caplog):
         link = h.last_link()
         confirm_page = await h.http.get(link)
         r = await h.http.post("/auth/verify", data=hidden(confirm_page.text))
-        code = parse_qs(urlsplit(r.headers["location"]).query)["code"][0]
+        code = parse_qs(urlsplit(continue_url(r)).query)["code"][0]
         tokens = await h.exchange(code, verifier)
         refreshed = (await h.token(grant_type="refresh_token", refresh_token=tokens["refresh_token"])).json()
         _, result = await h.mcp(refreshed["access_token"])
@@ -881,3 +917,160 @@ def test_the_database_holds_no_secret_in_the_clear(config, clock, mocks):
     raw = b"".join(open(path, "rb").read() for path in (config.db_path, config.db_path + "-wal") if os.path.exists(path))
     for secret in [EMAIL, ACCOUNT_KEY, seen["access_token"], seen["refresh_token"], seen["client_secret"]]:
         assert secret.encode() not in raw, secret
+
+
+# The signed-in page and account_status
+
+
+TRIAL_ACCOUNT = {**KEPT_ACCOUNT, "kind": "trial", "expires_at": "2026-12-07T10:00:00Z", "sites": {"used": 0, "limit": 3}}
+STANDARD_ACCOUNT = {
+    "kind": "standard", "expires_at": None, "sites": {"used": 0, "limit": 10}, "updates": {"used": 0, "limit": None},
+    "uploads": {"max_files": 100, "max_file_bytes": 1048576}, "next_step": None, "contact": None,
+}
+
+
+async def confirmed(h: Harness):
+    await h.register()
+    _, fields = await h.login_page(pkce()[1])
+    await h.submit_email(fields)
+    return await h.confirm(h.last_link())
+
+
+@pytest.mark.parametrize(
+    "account, line",
+    [
+        (TRIAL_ACCOUNT, "This key can publish up to 3 sites (trial rules apply). Ask the account tool anytime."),
+        (KEPT_ACCOUNT, "This key can publish up to 3 sites (trial rules apply). Ask the account tool anytime."),
+        (STANDARD_ACCOUNT, "This key can publish up to 10 sites. Ask the account tool anytime."),
+    ],
+)
+def test_signed_in_page_shows_the_keys_limits(config, clock, mocks, account, line):
+    mocks.account.mock(return_value=httpx.Response(200, json=account))
+
+    r = run(config, clock, mocks, confirmed)
+
+    assert continue_url(r)
+    assert f"<p>{line}</p>" in r.text
+    assert mocks.account.calls.last.request.headers["Authorization"] == f"Bearer {ACCOUNT_KEY}"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(500, text="oops"),
+        httpx.Response(401, json={"error": {"code": "key_expired", "message": "expired"}}),
+        httpx.Response(200, json=["not", "an", "object"]),
+        httpx.ConnectError("refused"),
+        httpx.ReadTimeout("slow"),
+    ],
+)
+def test_sign_in_succeeds_when_the_account_call_fails(config, clock, mocks, response):
+    if isinstance(response, Exception):
+        mocks.account.mock(side_effect=response)
+    else:
+        mocks.account.mock(return_value=response)
+
+    async def scenario(h: Harness):
+        await h.register()
+        return await h.exchange(*await h.sign_in())
+
+    tokens = run(config, clock, mocks, scenario)
+    assert tokens["access_token"]
+    assert mocks.account.called
+
+
+def test_a_slow_account_call_does_not_stall_sign_in(config, clock, mocks, monkeypatch):
+    monkeypatch.setattr(signin, "ACCOUNT_TIMEOUT", 0.05)
+
+    async def slow(request):
+        await asyncio.sleep(5)
+        return httpx.Response(200, json=KEPT_ACCOUNT)
+
+    mocks.account.mock(side_effect=slow)
+
+    async def scenario(h: Harness):
+        start = asyncio.get_running_loop().time()
+        r = await confirmed(h)
+        return r, asyncio.get_running_loop().time() - start
+
+    r, elapsed = run(config, clock, mocks, scenario)
+    assert continue_url(r) and "can publish" not in r.text
+    assert elapsed < 2
+
+
+def test_signed_in_page_headers_and_continue_link(config, clock, mocks):
+    async def scenario(h: Harness):
+        await h.register()
+        verifier, challenge = pkce()
+        _, fields = await h.login_page(challenge)
+        await h.submit_email(fields)
+        r = await h.confirm(h.last_link())
+        target = continue_url(r)
+        code = parse_qs(urlsplit(target).query)["code"][0]
+        tokens = await h.exchange(code, verifier)  # the code in the link is a working one
+        return r, target, code, tokens
+
+    r, target, code, tokens = run(config, clock, mocks, scenario)
+    # Exactly the Location the 303 used to send.
+    assert target == construct_redirect_uri(REDIRECT, code=code, state="state-123")
+    assert tokens["access_token"]
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["referrer-policy"] == "no-referrer"
+    assert r.headers["content-security-policy"] == CSP
+    assert "location" not in r.headers
+    assert "<script" not in r.text.lower()
+    # Nothing from other sites: the only external URL is the Continue target (link and refresh).
+    assert r.text.count(code) == 2
+    assert re.findall(r"(?:src|href)=\"([^\"]+)\"", r.text) == ["/auth/style.css", target.replace("&", "&amp;")]
+
+
+def test_signed_in_page_escapes_the_client_name(config, clock, mocks):
+    async def scenario(h: Harness):
+        await h.register(client_name='<img src=x onerror="alert(1)">')
+        _, fields = await h.login_page(pkce()[1])
+        await h.submit_email(fields)
+        return await h.confirm(h.last_link())
+
+    r = run(config, clock, mocks, scenario)
+    assert continue_url(r)
+    assert "<img" not in r.text and "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in r.text
+
+
+def test_the_code_never_reaches_the_logs(config, clock, mocks, caplog):
+    caplog.set_level(logging.DEBUG)
+    mocks.account.mock(side_effect=httpx.ConnectError("refused"))  # the failure path logs too
+
+    async def scenario(h: Harness):
+        r = await confirmed(h)
+        return parse_qs(urlsplit(continue_url(r)).query)["code"][0]
+
+    code = run(config, clock, mocks, scenario)
+    server_log = "\n".join(f"{r.name} {r.getMessage()}" for r in caplog.records if not r.name.startswith("httpx2"))
+    assert "signed-in page without limits" in server_log
+    assert code not in server_log and ACCOUNT_KEY not in server_log
+
+
+def test_account_status_with_an_oauth_token(config, clock, mocks):
+    seen = {}
+
+    async def scenario(h: Harness):
+        await h.register()
+        tokens = await h.tokens()
+        seen["access"] = tokens["access_token"]
+        _, ok = await h.mcp(tokens["access_token"], tool="account_status")
+        mocks.account.mock(
+            return_value=httpx.Response(
+                401, json={"error": {"code": "unauthorized", "message": f"key {ACCOUNT_KEY} token {seen['access']}"}}
+            )
+        )
+        _, bad = await h.mcp(tokens["access_token"], tool="account_status")
+        return ok, bad
+
+    ok, bad = run(config, clock, mocks, scenario)
+    assert not ok.is_error
+    assert text_of(ok).startswith("Kept free key: 3 of 3 sites used, 4 of 10 updates used.")
+    assert mocks.account.calls.last.request.headers["Authorization"] == f"Bearer {ACCOUNT_KEY}"
+    assert bad.is_error and text_of(bad) == "unauthorized: key *** token ***"
+    for result in (ok, bad):
+        dumped = result.model_dump_json()
+        assert ACCOUNT_KEY not in dumped and seen["access"] not in dumped
