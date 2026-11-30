@@ -1,4 +1,5 @@
-"""MCP server with one tool, `create_website`, that publishes through AgenTack.
+"""MCP server with two tools: `create_website` publishes through AgenTack, and
+`account_status` shows the key's limits and usage.
 
 stdio (default): one local user; the key comes from AGENTACK_API_KEY.
 --http: a hosted server at /mcp. Each caller sends their own AgenTack key as a Bearer
@@ -33,7 +34,7 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agentack_mcp import config as oauth_config
-from agentack_mcp.client import API_KEY_ENV, API_URL_ENV, AgenTackClient, AgenTackError
+from agentack_mcp.client import API_KEY_ENV, API_URL_ENV, AgenTackClient, AgenTackError, account_summary
 from agentack_mcp.config import ConfigError, OAuthConfig, load_oauth_config
 from agentack_mcp.crypto import Crypto
 from agentack_mcp.env import getenv
@@ -56,6 +57,8 @@ Limits (the API rejects anything else):
 - Allowed extensions: html, css, js, svg, png, jpg, jpeg, webp, ico, txt, json.
 - At most 100 files per site, 1 MiB per file after decoding, 5 MiB per request.
 - At most 10 sites per API key.
+These are the standard limits. A key can have lower ones (free trial keys: fewer
+sites, files and file types, no scripts): call `account_status` to see this key's.
 
 Sandbox rules (sites are served in a sandbox with an opaque origin):
 - Only classic `<script src="...">` works. No ES modules (`type="module"`, `import`).
@@ -66,7 +69,18 @@ Sandbox rules (sites are served in a sandbox with an opaque origin):
 
 On an error the tool returns "<code>: <message>" from the API (for example
 index_missing, path_invalid, payload_too_large, validation_error). Fix the files and
-call the tool again.
+call the tool again. After a trial_limit or site_limit_reached error, call
+`account_status` instead of guessing what is allowed.
+"""
+
+ACCOUNT_STATUS_DESCRIPTION = """\
+Show this AgenTack key's kind (trial, kept or standard), how many sites and updates it
+has used of its limits, its upload limits and rules, and what to do to have the limits
+lifted.
+
+Call it before publishing when you're unsure whether there is room for another site or
+whether the files fit the key's rules, and after a trial_limit or site_limit_reached
+error, instead of guessing. Pass the summary's last step on to the user as written.
 """
 
 
@@ -123,31 +137,33 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
         )
     server = MCPServer(name="agentack", auth=auth, auth_server_provider=provider)
 
+    async def caller(ctx: Context) -> tuple[Callable[[], AgenTackClient] | None, str | None, str | None, CallToolResult | None]:
+        """(make_client, key, token, error): whose key this call uses. stdio: the environment's.
+        HTTP: only this request's (a raw key, or the signed-in account's for an OAuth token),
+        never the environment's, so nobody can act with someone else's key."""
+        headers = ctx.headers
+        if headers is None:
+            return AgenTackClient.from_env, getenv(API_KEY_ENV) or None, None, None
+        bearer = _bearer_key(headers)
+        if bearer is None:
+            return None, None, None, _result(UNAUTHORIZED_RAW, is_error=True)
+        token = None
+        if provider is not None and not bearer.startswith(RAW_KEY_PREFIX):
+            # An OAuth access token (the auth middleware already checked it).
+            token = bearer
+            access = await provider.load_access_token(bearer)
+            key = provider.agentack_key(access.account_id) if access and access.account_id is not None else None
+            if key is None:
+                return None, None, token, _result(UNAUTHORIZED_OAUTH, is_error=True, token=token)
+        else:
+            key = bearer
+        return (lambda: AgenTackClient.from_env_with_key(key)), key, token, None
+
     @server.tool(description=CREATE_WEBSITE_DESCRIPTION)
     async def create_website(files: list[SiteFile], ctx: Context) -> CallToolResult:
-        headers = ctx.headers
-        token = None
-        if headers is None:
-            # stdio: one local user, key from the environment.
-            key = getenv(API_KEY_ENV) or None
-            make_client = AgenTackClient.from_env
-        else:
-            # HTTP: many users. The key comes only from this request, never from the environment,
-            # so nobody can publish with someone else's key.
-            bearer = _bearer_key(headers)
-            if bearer is None:
-                return _result(UNAUTHORIZED_RAW, is_error=True)
-            if provider is not None and not bearer.startswith(RAW_KEY_PREFIX):
-                # An OAuth access token (the auth middleware already checked it): publish with
-                # the signed-in account's own AgenTack key.
-                token = bearer
-                access = await provider.load_access_token(bearer)
-                key = provider.agentack_key(access.account_id) if access and access.account_id is not None else None
-                if key is None:
-                    return _result(UNAUTHORIZED_OAUTH, is_error=True, token=token)
-            else:
-                key = bearer
-            make_client = lambda: AgenTackClient.from_env_with_key(key)  # noqa: E731
+        make_client, key, token, error = await caller(ctx)
+        if error is not None or make_client is None:
+            return error  # type: ignore[return-value]
         if not files:
             return _result("files must be a non-empty list; include at least index.html.", is_error=True, key=key, token=token)
         try:
@@ -162,6 +178,17 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             key=key,
             token=token,
         )
+
+    @server.tool(description=ACCOUNT_STATUS_DESCRIPTION)
+    async def account_status(ctx: Context) -> CallToolResult:
+        make_client, key, token, error = await caller(ctx)
+        if error is not None or make_client is None:
+            return error  # type: ignore[return-value]
+        try:
+            account = await make_client().get_account()
+        except AgenTackError as exc:
+            return _result(str(exc), is_error=True, key=key, token=token)
+        return _result(account_summary(account), key=key, token=token)
 
     @server.custom_route("/healthz", methods=["GET"])
     async def healthz(request: Request) -> Response:

@@ -110,3 +110,26 @@ def test_from_env_reads_the_names_from_before_the_rename(monkeypatch):
     c = AgenTackClient.from_env()
 
     assert (c.api_url, c.api_key) == (API_URL, API_KEY)
+
+
+@respx.mock
+def test_get_account_returns_the_body():
+    body = {"kind": "standard", "sites": {"used": 1, "limit": 10}, "updates": {"used": 2, "limit": None}}
+    route = respx.get(f"{API_URL}/v1/account").mock(return_value=httpx.Response(200, json=body))
+
+    assert asyncio.run(client().get_account()) == body
+    assert route.calls.last.request.headers["Authorization"] == f"Bearer {API_KEY}"
+
+
+@respx.mock
+def test_get_account_errors():
+    respx.get(f"{API_URL}/v1/account").mock(
+        return_value=httpx.Response(401, json={"error": {"code": "key_expired", "message": "expired"}})
+    )
+    with pytest.raises(AgenTackAPIError) as info:
+        asyncio.run(client().get_account())
+    assert (info.value.code, info.value.status_code) == ("key_expired", 401)
+
+    respx.get(f"{API_URL}/v1/account").mock(side_effect=httpx.ConnectError("refused"))
+    with pytest.raises(AgenTackNetworkError):
+        asyncio.run(client().get_account())

@@ -9,7 +9,10 @@
 3. GET /auth/verify only shows a confirm button, because mail scanners open links. POST
    /auth/verify uses up the link, finds the account's AgenTack key (stored encrypted, or
    fetched from AgenTack's internal endpoint and stored), issues the authorization code
-   and redirects to the client.
+   and shows "You're signed in": the key's limits (from GET /v1/account, left out if that
+   is slow or fails), a Continue link to the client with the code, and a meta refresh to
+   the same URL after 3 seconds. The link works on its own, for custom-scheme and
+   localhost callbacks a refresh may not follow.
 
 The link only works in the browser that asked for it (an HttpOnly cookie set on the
 sign-in page). Without that, anyone could start a sign-in from their own client with
@@ -34,10 +37,17 @@ from urllib.parse import urlsplit
 
 from mcp.server.auth.provider import construct_redirect_uri
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, RedirectResponse, Response
+from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route
 
-from agentack_mcp.client import AccountKeyError, key_is_valid, request_account_key
+from agentack_mcp.client import (
+    AccountKeyError,
+    AgenTackClient,
+    AgenTackError,
+    account_limits_line,
+    key_is_valid,
+    request_account_key,
+)
 from agentack_mcp.crypto import random_token, sha256_hex
 from agentack_mcp.mail import Mailer, MailError
 from agentack_mcp.oauth import AgenTackOAuthProvider
@@ -52,6 +62,8 @@ COOKIE = "ap_signin"
 MAX_FORM_BYTES = 8 * 1024
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")  # the same rule as AgenTack
 MAX_EMAIL_LENGTH = 254
+ACCOUNT_TIMEOUT = 2.0  # the limits line on the signed-in page; never worth stalling sign-in
+CONTINUE_AFTER = 3  # seconds before the signed-in page's meta refresh
 
 CSP = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'"
 PAGE_HEADERS = {
@@ -72,6 +84,9 @@ h1 { font-size: 1.3rem; margin: 0 0 .75rem; }
 p { margin: .5rem 0; }
 .muted { color: var(--muted); font-size: .9rem; }
 .error { color: var(--err); }
+a.button { display: block; margin-top: 1rem; padding: .65rem; text-align: center; font-weight: 600; border-radius: 8px;
+  background: var(--accent); color: #fff; text-decoration: none; }
+a.button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 label { display: block; font-weight: 600; margin: 1rem 0 .35rem; }
 input[type=email] { width: 100%; padding: .6rem .7rem; font: inherit; border: 1px solid var(--muted); border-radius: 8px;
   background: var(--bg); color: var(--fg); }
@@ -107,12 +122,16 @@ def client_ip(request: Request, header: str) -> str:
     return str(address)
 
 
-def page(title: str, body: str, *, status: int = 200, form_action: str | None = None) -> Response:
+def page(
+    title: str, body: str, *, status: int = 200, form_action: str | None = None, refresh: str | None = None
+) -> Response:
     csp = CSP if form_action is None else CSP.replace("form-action 'self'", f"form-action 'self' {form_action}")
+    refresh_tag = f"<meta http-equiv=\"refresh\" content=\"{_e(refresh)}\">" if refresh else ""
     document = (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
         "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         "<meta name=\"robots\" content=\"noindex, nofollow\">"
+        f"{refresh_tag}"
         f"<title>{html.escape(title)} · AgenTack</title>"
         "<link rel=\"stylesheet\" href=\"/auth/style.css\"></head>"
         f"<body><main>{body}</main></body></html>"
@@ -165,6 +184,19 @@ def bad_form() -> Response:
 
 def too_many() -> Response:
     return notice("Too many sign-in emails", "Please wait an hour and try again.", 429)
+
+
+def signed_in(client_name: str, target: str, limits: str | None) -> Response:
+    """The end of sign-in. `target` carries the authorization code: it appears only in the
+    Continue link and the refresh, the page is no-store and no-referrer, and nothing logs it."""
+    limits_html = f"<p>{_e(limits)}</p>" if limits else ""
+    body = (
+        "<h1>You're signed in</h1>"
+        f"{limits_html}"
+        f"<a class=\"button\" href=\"{_e(target)}\">Continue to {_e(client_name)}</a>"
+        f"<p class=\"muted\">Continuing automatically in {CONTINUE_AFTER} seconds.</p>"
+    )
+    return page("Signed in", body, refresh=f"{CONTINUE_AFTER};url={target}")
 
 
 class SignIn:
@@ -378,8 +410,26 @@ class SignIn:
         params = json.loads(pending["params_json"])
         code = self.provider.issue_code(pending["client_id"], account_id, params)
         logger.info("sign-in completed")
+        # The same target the 303 used to send: the redirect URI checked at /authorize.
         target = construct_redirect_uri(params["redirect_uri"], code=code, state=params["state"])
-        return RedirectResponse(target, status_code=303, headers=PAGE_HEADERS)
+        name, _ = await self._client_label(pending["client_id"], params["redirect_uri"])
+        return signed_in(name, target, await self._limits_line(account_id))
+
+    async def _limits_line(self, account_id: int) -> str | None:
+        """One line about the key's limits, from GET /v1/account. None if it fails or is slow."""
+        key = self.provider.agentack_key(account_id)
+        if key is None:
+            return None
+        client = AgenTackClient(api_url=self.api_url, api_key=key, timeout=ACCOUNT_TIMEOUT)
+        try:
+            account = await asyncio.wait_for(client.get_account(), ACCOUNT_TIMEOUT + 0.5)
+            return account_limits_line(account)
+        except (AgenTackError, asyncio.TimeoutError) as exc:
+            logger.warning("signed-in page without limits: %s", getattr(exc, "code", type(exc).__name__))
+            return None
+        except Exception:  # never let the extra line break sign-in
+            logger.warning("signed-in page without limits: unexpected error")
+            return None
 
     async def _account(self, email: str, email_hash: str) -> int:
         """The account's id, with a usable AgenTack key stored. A stored key is reused; a

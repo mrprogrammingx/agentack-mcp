@@ -104,6 +104,111 @@ class AgenTackClient:
             return Site(id=body["id"], slug=body["slug"], url=body["url"], version=body["version"])
         raise _api_error(response, self.api_url)
 
+    async def get_account(self) -> dict[str, Any]:
+        """GET /v1/account: the key's kind, usage and limits, as the API sends them."""
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as http:
+                response = await http.get(
+                    f"{self.api_url}/v1/account", headers={"Authorization": f"Bearer {self.api_key}"}
+                )
+        except httpx.TimeoutException as exc:
+            raise AgenTackNetworkError(
+                f"timeout: AgenTack API at {self.api_url} did not answer within {self.timeout:g} s"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise AgenTackNetworkError(
+                f"network_error: could not reach AgenTack API at {self.api_url} ({type(exc).__name__})"
+            ) from exc
+
+        if response.status_code == 200:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            if isinstance(body, dict):
+                return body
+            raise AgenTackAPIError("bad_response", "GET /v1/account did not return a JSON object", response.status_code)
+        raise _api_error(response, self.api_url)
+
+
+# GET /v1/account, in words. Every number comes from the API; nothing is hard-coded here.
+
+_KIND_LABELS = {"trial": "Trial key", "kept": "Kept free key", "standard": "Standard key"}
+
+
+def _count(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _usage(name: str, block: Any) -> str | None:
+    if not isinstance(block, dict):
+        return None
+    used, limit = _count(block.get("used")), _count(block.get("limit"))
+    if used is None:
+        return None
+    if limit is None:
+        return f"{used} {name} used (no limit)"
+    return f"{used} of {limit} {name} used"
+
+
+def _bytes(value: Any) -> str | None:
+    n = _count(value)
+    if n is None:
+        return None
+    if n >= 1024 * 1024 and n % (1024 * 1024) == 0:
+        return f"{n // (1024 * 1024)} MiB"
+    if n >= 1024 and n % 1024 == 0:
+        return f"{n // 1024} KiB"
+    return f"{n} bytes"
+
+
+def _has_trial_rules(account: dict[str, Any]) -> bool:
+    uploads = account.get("uploads")
+    return isinstance(uploads, dict) and isinstance(uploads.get("file_types"), list)
+
+
+def account_summary(account: dict[str, Any]) -> str:
+    """A short plain-text summary of GET /v1/account for the model."""
+    kind = account.get("kind")
+    label = _KIND_LABELS.get(kind, f"{kind} key" if isinstance(kind, str) and kind else "Key")
+    usage = [u for u in (_usage("sites", account.get("sites")), _usage("updates", account.get("updates"))) if u]
+    first = f"{label}: {', '.join(usage)}." if usage else f"{label}."
+    if isinstance(account.get("expires_at"), str) and account["expires_at"]:
+        first += f" Expires at {account['expires_at']}."
+    lines = [first]
+
+    uploads = account.get("uploads") if isinstance(account.get("uploads"), dict) else {}
+    limits = []
+    if _count(uploads.get("max_files")) is not None:
+        limits.append(f"at most {uploads['max_files']} files per site")
+    if (per_file := _bytes(uploads.get("max_file_bytes"))) is not None:
+        limits.append(f"{per_file} per file")
+    if (per_site := _bytes(uploads.get("max_site_bytes"))) is not None:
+        limits.append(f"{per_site} per site")
+    if limits:
+        lines.append(f"Upload limits: {', '.join(limits)}.")
+    if _has_trial_rules(account):
+        types = ", ".join(str(t) for t in uploads["file_types"])
+        rules = f"Trial rules apply (no scripts; allowed file types: {types})."
+        if isinstance(uploads.get("rules"), str) and uploads["rules"]:
+            rules += f" Rules: {uploads['rules']}"
+        lines.append(rules)
+    if isinstance(account.get("next_step"), str) and account["next_step"]:
+        lines.append(account["next_step"])
+    return "\n".join(lines)
+
+
+def account_limits_line(account: dict[str, Any]) -> str | None:
+    """One sentence for the signed-in page, or None when the answer has no site limit."""
+    sites = account.get("sites")
+    limit = _count(sites.get("limit")) if isinstance(sites, dict) else None
+    if limit is None:
+        return None
+    noun = "site" if limit == 1 else "sites"
+    line = f"This key can publish up to {limit} {noun}"
+    line += " (trial rules apply)." if _has_trial_rules(account) else "."
+    return line + " Ask the account tool anytime."
+
 
 def _api_error(response: httpx.Response, api_url: str) -> AgenTackAPIError:
     try:

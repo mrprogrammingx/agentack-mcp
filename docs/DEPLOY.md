@@ -139,6 +139,14 @@ curl -si -X POST https://<mcp-hostname>/mcp | grep -i www-authenticate
 The first two print JSON with your hostname; the third shows
 `www-authenticate: Bearer … resource_metadata="https://<mcp-hostname>/.well-known/oauth-protected-resource/mcp"`.
 Then add the server in claude.ai or ChatGPT (README, "Connecting from chat apps") and sign in.
+The last sign-in page says "You're signed in" with the key's limits, then continues to the
+app. If the limits line is missing, the MCP server could not reach AgenTack's
+`GET /v1/account` within 2 seconds (the log says `signed-in page without limits`); sign-in
+still works.
+
+The server has two tools, `create_website` and `account_status`. To check both after a
+deploy, ask the assistant for its AgenTack account status: it should answer with the
+key's kind, sites and updates used, and its limits.
 
 ### Data and privacy
 
@@ -147,8 +155,10 @@ Then add the server in claude.ai or ChatGPT (README, "Connecting from chat apps"
   tokens as SHA-256 hashes, and accounts by an HMAC of the email: no address in the clear
   once a link is used. Back it up like the AgenTack volume; it is useless without
   `MCP_ENCRYPTION_KEY`.
-- Logs never show keys, tokens, emails or secrets; uvicorn's access lines drop the query
-  string (sign-in links carry their token there).
+- Logs never show keys, tokens, authorization codes, emails or secrets; uvicorn's access
+  lines drop the query string (sign-in links carry their token there). The code reaches
+  the browser only in the signed-in page's Continue link and refresh (`no-store`,
+  `no-referrer`).
 - Deletion request:
 
   ```bash

@@ -5,15 +5,29 @@ static website through the [AgenTack](https://github.com/mrprogrammingx/agentack
 
 AgenTack is the service: it stores and serves static sites behind an HTTP API
 (`POST /v1/sites`). This repository is only a client for it. It gives an MCP client
-(Claude Code, Claude Desktop, Gemini CLI, ...) one tool, `create_website`, which sends
-the model's files to AgenTack and returns the public URL.
+(Claude Code, Claude Desktop, Gemini CLI, ...) two tools: `create_website`, which sends
+the model's files to AgenTack and returns the public URL, and `account_status`, which
+shows the key's limits and usage.
 
 - Transports: **stdio** (default; runs on the user's machine with their key in the
   environment) and **Streamable HTTP** (`--http`; a hosted server where each caller sends
   their own key as an `Authorization: Bearer` header, or signs in with an email magic link
   over OAuth). See [Hosted mode](#hosted-mode-http).
-- One tool: `create_website(files)`, where each file is `{path, content, encoding}` and
-  `encoding` is `"utf8"` (default) or `"base64"`.
+- Two tools:
+  - `create_website(files)`, where each file is `{path, content, encoding}` and
+    `encoding` is `"utf8"` (default) or `"base64"`.
+  - `account_status()`, no arguments: the key's kind (`trial`, `kept` or `standard`),
+    sites and updates used of its limits, upload limits and rules, and how to have trial
+    limits lifted, all from AgenTack's `GET /v1/account`. Its description tells the model
+    to call it before publishing when unsure, and after a `trial_limit` or
+    `site_limit_reached` error, instead of guessing. Example answer:
+
+    ```
+    Kept free key: 3 of 3 sites used, 4 of 10 updates used.
+    Upload limits: at most 20 files per site, 512 KiB per file, 2 MiB per site.
+    Trial rules apply (no scripts; allowed file types: css, html, ...).
+    This key has the free-trial limits. To have them lifted, email help@example.com.
+    ```
 - The tool description tells the model the AgenTack limits and sandbox rules, so it
   writes a valid site on the first try.
 - No client-side validation beyond "files is a non-empty list": AgenTack is the single
@@ -162,7 +176,7 @@ users can add it by URL instead of installing anything.
 - **Or OAuth sign-in** (optional, see [OAuth vs raw key](#oauth-vs-raw-key)): with the
   OAuth settings, the server is also an OAuth authorization server, and chat apps connect
   by URL. Their users sign in with an email magic link and publish with their own key.
-- Without OAuth settings, listing tools works without a key, and calling `create_website`
+- Without OAuth settings, listing tools works without a key, and calling a tool
   without one returns `unauthorized: ...` as a tool error. **With OAuth on, every request
   to `/mcp` needs a Bearer, listing tools included**: an OAuth access token or a raw key.
   Without one the answer is `401` with
@@ -270,8 +284,11 @@ The menus move from time to time; look for "custom connector" or "MCP server".
 
 The app opens a sign-in page: "**<app>** will publish websites with your AgenTack
 account", and an email field. You get an email "Sign in to AgenTack" with a link that
-works once, for 15 minutes, **in the same browser**. Open it, choose **Sign in**, and the
-app is connected. There is no password.
+works once, for 15 minutes, **in the same browser**. Open it, choose **Sign in**, and a
+"You're signed in" page shows your key's limits (for example "This key can publish up to
+3 sites (trial rules apply)"), then continues to the app after 3 seconds, or at once with
+**Continue**. There is no password. Keys made by sign-in start with the free-trial limits;
+ask the assistant for your account status to see them, and how to have them lifted.
 
 Your account is your email: the first sign-in creates an AgenTack key for it (a kept key:
 it never expires but has the free-trial limits; ask the operator to lift them). If the
@@ -347,14 +364,15 @@ version: 1
 - `index.html` is required at the root.
 - Allowed extensions: html, css, js, svg, png, jpg, jpeg, webp, ico, txt, json.
 - At most 100 files per site, 1 MiB per file after decoding, 5 MiB per request, 10 sites
-  per key.
+  per key. These are the standard limits; a trial or kept key has lower ones, which
+  `account_status` reports (nothing here hard-codes them).
 - Sites run in a sandbox with an opaque origin: only classic `<script src>` works; no ES
   modules, no fetching the site's own files, no localStorage, no cookies, and no
   external network resources.
 
 ## Out of scope (for now)
 
-- Update, delete and list tools.
+- Update, delete and list-sites tools.
 - Sign-in with Google or a password, and a web dashboard login (sign-in is an email
   magic link only).
 - Instagram import.
