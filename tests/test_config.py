@@ -15,7 +15,7 @@ from agentack_mcp.mail import ConsoleMailer, ResendMailer, render
 
 KEY = base64.b64encode(os.urandom(32)).decode()
 FULL = {
-    "MCP_PUBLIC_URL": "https://agentack-mcp.example.com/",
+    "MCP_PUBLIC_URL": "https://mcp.example.com/",
     "MCP_ENCRYPTION_KEY": KEY,
     "RESEND_API_KEY": "re_secret_value",
     "MAIL_FROM": "AgenTack <noreply@example.com>",
@@ -26,8 +26,8 @@ FULL = {
 def test_full_config():
     config, missing = load_oauth_config(FULL)
     assert missing == []
-    assert config.public_url == "https://agentack-mcp.example.com"
-    assert config.resource_url == "https://agentack-mcp.example.com/mcp"
+    assert config.public_url == "https://mcp.example.com"
+    assert config.resource_url == "https://mcp.example.com/mcp"
     assert config.db_path == "/data/agentack-mcp.db"
     assert config.internal_url == "http://api:8002"
     assert config.mail_backend == "resend" and config.secure_cookies
@@ -50,9 +50,9 @@ def test_missing_settings_turn_oauth_off():
     [
         ("MCP_ENCRYPTION_KEY", "too-short"),
         ("MCP_ENCRYPTION_KEY", base64.b64encode(os.urandom(16)).decode()),
-        ("MCP_PUBLIC_URL", "http://agentack-mcp.example.com"),
-        ("MCP_PUBLIC_URL", "https://agentack-mcp.example.com/mcp"),
-        ("MCP_PUBLIC_URL", "agentack-mcp.example.com"),
+        ("MCP_PUBLIC_URL", "http://mcp.example.com"),
+        ("MCP_PUBLIC_URL", "https://mcp.example.com/mcp"),
+        ("MCP_PUBLIC_URL", "mcp.example.com"),
         ("MCP_MAIL_BACKEND", "smtp"),
         ("AGENTACK_INTERNAL_URL", "api:8002"),
     ],
@@ -63,6 +63,11 @@ def test_invalid_settings_are_errors_that_never_echo_the_value(name, value):
     assert name in str(exc.value)
     if name == "MCP_ENCRYPTION_KEY":
         assert value not in str(exc.value)
+
+
+def test_a_public_url_with_a_path_names_an_origin_example():
+    with pytest.raises(ConfigError, match=r"an origin like https://mcp\.example\.com \(no path\)"):
+        load_oauth_config({**FULL, "MCP_PUBLIC_URL": "https://mcp.example.com/mcp"})
 
 
 def test_urlsafe_keys_are_accepted():
@@ -77,7 +82,7 @@ def test_console_mail_only_for_a_localhost_public_url():
     config, missing = load_oauth_config(local)
     assert missing == [] and config.mail_backend == "console" and not config.secure_cookies
     with pytest.raises(ConfigError, match="localhost"):
-        load_oauth_config({**local, "MCP_PUBLIC_URL": "https://agentack-mcp.example.com"})
+        load_oauth_config({**local, "MCP_PUBLIC_URL": "https://mcp.example.com"})
 
 
 def test_console_mailer_prints_the_link_but_not_the_address(capsys):
@@ -133,7 +138,7 @@ def test_http_mode_without_oauth_says_so(no_oauth_env, monkeypatch, caplog):
 
 
 def test_http_mode_with_partial_oauth_warns_with_names_only(no_oauth_env, monkeypatch, caplog):
-    monkeypatch.setenv("MCP_PUBLIC_URL", "https://agentack-mcp.example.com")
+    monkeypatch.setenv("MCP_PUBLIC_URL", "https://mcp.example.com")
     monkeypatch.setenv("RESEND_API_KEY", "re_secret_value")
     _start(monkeypatch, caplog)
     warning = [r for r in caplog.records if r.levelno == logging.WARNING][0].getMessage()

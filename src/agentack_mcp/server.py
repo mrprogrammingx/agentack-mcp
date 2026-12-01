@@ -1,4 +1,5 @@
-"""MCP server with two tools: `create_website` publishes through AgenTack, and
+"""MCP server with three tools: `create_website` publishes through AgenTack,
+`rename_website` changes a site's name (and address), and
 `account_status` shows the key's limits and usage.
 
 stdio (default): one local user; the key comes from AGENTACK_API_KEY.
@@ -18,6 +19,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from typing import Annotated, Any
 
 from mcp.server.auth.handlers.metadata import ProtectedResourceMetadataHandler
 from mcp.server.auth.routes import cors_middleware
@@ -34,7 +36,14 @@ from starlette.routing import Route
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from agentack_mcp import config as oauth_config
-from agentack_mcp.client import API_KEY_ENV, API_URL_ENV, AgenTackClient, AgenTackError, account_summary
+from agentack_mcp.client import (
+    API_KEY_ENV,
+    API_URL_ENV,
+    AgenTackAPIError,
+    AgenTackClient,
+    AgenTackError,
+    account_summary,
+)
 from agentack_mcp.config import ConfigError, OAuthConfig, load_oauth_config
 from agentack_mcp.crypto import Crypto
 from agentack_mcp.env import getenv
@@ -45,12 +54,25 @@ from agentack_mcp.store import Store
 
 logger = logging.getLogger("agentack_mcp")
 
-CREATE_WEBSITE_DESCRIPTION = """\
+NAME_RULES = (
+    "3 to 30 characters: lowercase letters a-z, digits and hyphens, starting with a letter, "
+    'ending with a letter or a digit, no "--"'
+)
+
+CREATE_WEBSITE_DESCRIPTION = f"""\
 Publish a static website on AgenTack and return its public URL.
 
 Pass every file of the site in `files`. Each file has a `path` (relative, e.g.
 "index.html" or "css/style.css"), its `content`, and an `encoding`: "utf8" for text
 files (the default) or "base64" for binary files such as images.
+
+`name` (optional) is the site's name, which is part of its address: {NAME_RULES}.
+Leave it out unless the user asked for a name: without one, AgenTack names the site after
+the page's <title> (or its first <h1>), adding -2 to -9 if that is taken, else a random
+readable name like calm-river-4821. So give index.html a short, meaningful <title>. Free
+trial keys always get a random name and can't choose one (name_not_allowed: call again
+without `name`). Give the user the URL the tool returns; never build an address from the
+name. To change the name later, use `rename_website`.
 
 Limits (the API rejects anything else):
 - `index.html` is required at the root.
@@ -70,8 +92,25 @@ Sandbox rules (sites are served in a sandbox with an opaque origin):
 On an error the tool returns "<code>: <message>" from the API (for example
 index_missing, path_invalid, payload_too_large, validation_error). Fix the files and
 call the tool again. After a trial_limit or site_limit_reached error, call
-`account_status` instead of guessing what is allowed.
+`account_status` instead of guessing what is allowed. Name errors: name_invalid (the
+message states the rules), name_unavailable (taken, reserved or recently released; the
+error names an available suggestion), name_not_allowed (free trial key).
 """
+
+RENAME_WEBSITE_DESCRIPTION = f"""\
+Rename one of this key's AgenTack sites, which changes its address, and return the new URL.
+
+`site` is the site's id, its current name, or its current URL. `new_name` is the new
+name: {NAME_RULES}. The old address redirects (301) to the new one for 90 days. A site
+can be renamed at most 5 times in 24 hours, and free trial keys can't rename.
+
+On an error the tool returns "<code>: <message>" from the API: name_invalid,
+name_unavailable (the error names an available suggestion), name_not_allowed (free trial
+key), site_not_found, unauthorized, or rate_limited (with Retry-After: wait that many
+seconds before trying again).
+"""
+
+OLD_ADDRESS_REDIRECT_DAYS = 90
 
 ACCOUNT_STATUS_DESCRIPTION = """\
 Show this AgenTack key's kind (trial, kept or standard), how many sites and updates it
@@ -88,6 +127,46 @@ class SiteFile(BaseModel):
     path: str = Field(description='Relative path in the site, e.g. "index.html" or "img/logo.png".')
     content: str = Field(description="File content: text for utf8, base64 text for base64.")
     encoding: str = Field(default="utf8", description='"utf8" for text files, "base64" for binary files.')
+
+
+NAME_FIELD = (
+    "Optional site name, part of its address: 3-30 lowercase letters, digits and hyphens. "
+    "Without one, the site is named after the page's <title>."
+)
+
+
+async def _api_error_text(client: AgenTackClient, exc: AgenTackError, name: str | None) -> str:
+    """The API's "<code>: <message>", plus an available name after name_unavailable (from
+    GET /v1/names/{name}). If that check fails, the original error stands alone."""
+    text = str(exc)
+    if not (isinstance(exc, AgenTackAPIError) and exc.code == "name_unavailable" and name):
+        return text
+    try:
+        check = await client.check_name(name)
+    except AgenTackError:
+        return text
+    suggestion = check.get("suggestion")
+    if isinstance(suggestion, str) and suggestion:
+        return f'{text}\nSuggestion: "{suggestion}" is available.'
+    return text
+
+
+def _find_site(sites: list[dict[str, Any]], wanted: str) -> dict[str, Any] | None:
+    """The site whose id, name (slug) or URL is `wanted`."""
+    wanted = wanted.strip()
+    for site in sites:
+        if site.get("id") == wanted:
+            return site
+    lowered = wanted.lower()
+    for site in sites:
+        if str(site.get("slug", "")).lower() == lowered:
+            return site
+    bare = lowered.rstrip("/")
+    for site in sites:
+        url = str(site.get("url", "")).lower().rstrip("/")
+        if url and url == bare:
+            return site
+    return None
 
 
 # HTTP mode: the MCP request body carries the whole site, so allow a little more than the
@@ -160,21 +239,68 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
         return (lambda: AgenTackClient.from_env_with_key(key)), key, token, None
 
     @server.tool(description=CREATE_WEBSITE_DESCRIPTION)
-    async def create_website(files: list[SiteFile], ctx: Context) -> CallToolResult:
+    async def create_website(
+        files: list[SiteFile], ctx: Context, name: Annotated[str, Field(description=NAME_FIELD)] = ""
+    ) -> CallToolResult:
         make_client, key, token, error = await caller(ctx)
         if error is not None or make_client is None:
             return error  # type: ignore[return-value]
         if not files:
             return _result("files must be a non-empty list; include at least index.html.", is_error=True, key=key, token=token)
+        name = (name or "").strip() or None
         try:
-            site = await make_client().create_site([f.model_dump() for f in files])
+            client = make_client()
+            site = await client.create_site([f.model_dump() for f in files], name)
         except AgenTackError as exc:
-            return _result(str(exc), is_error=True, key=key, token=token)
+            text = await _api_error_text(client, exc, name) if isinstance(exc, AgenTackAPIError) else str(exc)
+            return _result(text, is_error=True, key=key, token=token)
         return _result(
             f"Published: {site.url}\n"
             f"id: {site.id}\n"
-            f"slug: {site.slug}\n"
+            f"name: {site.slug}\n"
             f"version: {site.version}",
+            key=key,
+            token=token,
+        )
+
+    @server.tool(description=RENAME_WEBSITE_DESCRIPTION)
+    async def rename_website(
+        ctx: Context,
+        site: Annotated[str, Field(description="The site's id, its current name, or its current URL.")],
+        new_name: Annotated[str, Field(description="The new name: 3-30 lowercase letters, digits and hyphens.")],
+    ) -> CallToolResult:
+        make_client, key, token, error = await caller(ctx)
+        if error is not None or make_client is None:
+            return error  # type: ignore[return-value]
+        new_name = (new_name or "").strip()
+        if not (site or "").strip() or not new_name:
+            return _result("site and new_name are both required.", is_error=True, key=key, token=token)
+        try:
+            client = make_client()
+            found = _find_site(await client.list_sites(), site)
+            if found is None:
+                return _result(
+                    f"site_not_found: none of this key's sites has the id, name or URL {site.strip()!r}.",
+                    is_error=True,
+                    key=key,
+                    token=token,
+                )
+            renamed = await client.rename_site(str(found["id"]), new_name)
+        except AgenTackError as exc:
+            text = await _api_error_text(client, exc, new_name) if isinstance(exc, AgenTackAPIError) else str(exc)
+            return _result(text, is_error=True, key=key, token=token)
+        old_url = found.get("url")
+        moved = (
+            f"The old address {old_url} redirects (301) to the new one for {OLD_ADDRESS_REDIRECT_DAYS} days."
+            if isinstance(old_url, str) and old_url and old_url != renamed.url
+            else f"The old address redirects (301) to the new one for {OLD_ADDRESS_REDIRECT_DAYS} days."
+        )
+        return _result(
+            f"Renamed: {renamed.url}\n"
+            f"id: {renamed.id}\n"
+            f"name: {renamed.slug}\n"
+            f"version: {renamed.version}\n"
+            f"{moved}",
             key=key,
             token=token,
         )

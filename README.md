@@ -1,21 +1,27 @@
 # agentack-mcp
 
 A small [MCP](https://modelcontextprotocol.io) server that lets an AI assistant publish a
-static website through the [AgenTack](https://github.com/mrprogrammingx/agentack) API.
+static website through the [AgenTack](https://agentack.app) API
+([source](https://github.com/mrprogrammingx/agentack)).
 
 AgenTack is the service: it stores and serves static sites behind an HTTP API
-(`POST /v1/sites`). This repository is only a client for it. It gives an MCP client
-(Claude Code, Claude Desktop, Gemini CLI, ...) two tools: `create_website`, which sends
-the model's files to AgenTack and returns the public URL, and `account_status`, which
-shows the key's limits and usage.
+(`POST /v1/sites`), and its dashboard is at [agentack.app](https://agentack.app). This
+repository is only a client for it. It gives an MCP client (Claude Code, Claude Desktop,
+Gemini CLI, ...) three tools: `create_website`, which sends the model's files to AgenTack
+and returns the public URL, `rename_website`, which changes a site's name (and so its
+address), and `account_status`, which shows the key's limits and usage.
 
 - Transports: **stdio** (default; runs on the user's machine with their key in the
   environment) and **Streamable HTTP** (`--http`; a hosted server where each caller sends
   their own key as an `Authorization: Bearer` header, or signs in with an email magic link
   over OAuth). See [Hosted mode](#hosted-mode-http).
-- Two tools:
-  - `create_website(files)`, where each file is `{path, content, encoding}` and
-    `encoding` is `"utf8"` (default) or `"base64"`.
+- Three tools:
+  - `create_website(files, name)`, where each file is `{path, content, encoding}` and
+    `encoding` is `"utf8"` (default) or `"base64"`. `name` is optional (see
+    [Site names](#site-names)): without one, AgenTack names the site after the page's
+    `<title>`.
+  - `rename_website(site, new_name)`: `site` is the site's id, its current name or its
+    URL; returns the new URL. The old address redirects to the new one for 90 days.
   - `account_status()`, no arguments: the key's kind (`trial`, `kept` or `standard`),
     sites and updates used of its limits, upload limits and rules, and how to have trial
     limits lifted, all from AgenTack's `GET /v1/account`. Its description tells the model
@@ -36,20 +42,20 @@ shows the key's limits and usage.
 
 ## Quick start (hosted, nothing to install)
 
-In claude.ai, ChatGPT or the Gemini app: add `https://mcp.agentack.site/mcp` as
+In claude.ai, ChatGPT or the Gemini app: add `https://mcp.agentack.app/mcp` as
 a custom connector and sign in with your email when asked. See
 [Connecting from chat apps](#connecting-from-chat-apps-oauth-sign-in).
 
 In Claude Code, Gemini CLI, Cursor or VS Code, with a key:
 
 1. Get an AgenTack API key: a free trial key on
-   [agentpages-sites.amir-zare.com](https://agentpages-sites.amir-zare.com/#try), or a
+   [agents.agentack.site](https://agents.agentack.site/#try) ("Try it free"), or a
    permanent one from the operator.
-2. Add the hosted server to your client by URL, `https://mcp.agentack.site/mcp`, with your key as a Bearer
+2. Add the hosted server to your client by URL, `https://mcp.agentack.app/mcp`, with your key as a Bearer
    header. Claude Code:
 
    ```bash
-   claude mcp add --transport http agentack https://mcp.agentack.site/mcp --header "Authorization: Bearer your-key"
+   claude mcp add --transport http agentack https://mcp.agentack.app/mcp --header "Authorization: Bearer your-key"
    ```
 
    Gemini CLI, Cursor and VS Code each use a different config format: see
@@ -198,7 +204,7 @@ Deploying with Docker next to AgenTack (Cloudflare Tunnel, no host ports):
 
 ### Connecting to a hosted server
 
-The public server is `https://mcp.agentack.site/mcp`. For your own deployment, use its URL instead. Replace
+The public server is `https://mcp.agentack.app/mcp`. For your own deployment, use its URL instead. Replace
 `your-key` with your AgenTack API key.
 
 Each client names the URL field differently, so copy the snippet for your client: a
@@ -214,7 +220,7 @@ Gemini CLI config pasted into Cursor, for example, does not connect.
 Claude Code:
 
 ```bash
-claude mcp add --transport http agentack https://mcp.agentack.site/mcp --header "Authorization: Bearer your-key"
+claude mcp add --transport http agentack https://mcp.agentack.app/mcp --header "Authorization: Bearer your-key"
 ```
 
 Gemini CLI (`~/.gemini/settings.json`). `${AGENTACK_API_KEY}` is read from your
@@ -224,7 +230,7 @@ environment:
 {
   "mcpServers": {
     "agentack": {
-      "httpUrl": "https://mcp.agentack.site/mcp",
+      "httpUrl": "https://mcp.agentack.app/mcp",
       "headers": { "Authorization": "Bearer ${AGENTACK_API_KEY}" }
     }
   }
@@ -237,7 +243,7 @@ Cursor (`~/.cursor/mcp.json`):
 {
   "mcpServers": {
     "agentack": {
-      "url": "https://mcp.agentack.site/mcp",
+      "url": "https://mcp.agentack.app/mcp",
       "headers": { "Authorization": "Bearer your-key" }
     }
   }
@@ -260,7 +266,7 @@ never written in the file:
   "servers": {
     "agentack": {
       "type": "http",
-      "url": "https://mcp.agentack.site/mcp",
+      "url": "https://mcp.agentack.app/mcp",
       "headers": { "Authorization": "Bearer ${input:agentack-key}" }
     }
   }
@@ -270,7 +276,7 @@ never written in the file:
 ### Connecting from chat apps (OAuth sign-in)
 
 claude.ai, ChatGPT and the Gemini app can't send a header: they connect by URL and sign
-you in. Use the URL `https://mcp.agentack.site/mcp` (or your own deployment's).
+you in. Use the URL `https://mcp.agentack.app/mcp` (or your own deployment's).
 The menus move from time to time; look for "custom connector" or "MCP server".
 
 - **claude.ai** (also Claude Desktop and mobile, which share the connectors): Settings →
@@ -330,7 +336,7 @@ to AgenTack as before; anything else must be an access token this server issued.
 
 | Variable | Example | Notes |
 | --- | --- | --- |
-| `MCP_PUBLIC_URL` | `https://agentack-mcp.example.com` | Issuer and base of the sign-in links. https, no path. |
+| `MCP_PUBLIC_URL` | `https://mcp.example.com` | Issuer and base of the sign-in links. https, no path. |
 | `MCP_DB_PATH` | `/data/agentack-mcp.db` | SQLite file (default shown). |
 | `MCP_ENCRYPTION_KEY` | 32 random bytes, base64 | Encrypts stored keys. **Secret.** |
 | `RESEND_API_KEY` | `re_…` | Sends the email through Resend's HTTP API. **Secret.** |
@@ -353,11 +359,49 @@ The assistant writes `index.html` (and any CSS, JS or images), calls `create_web
 and answers with the URL, for example:
 
 ```
-Published: http://localhost:8001/s/k3j9x2/
+Published: https://coffee-corner.agentack.site/
 id: ...
-slug: k3j9x2
+name: coffee-corner
 version: 1
 ```
+
+> Rename it to bean-there.
+
+```
+Renamed: https://bean-there.agentack.site/
+id: ...
+name: bean-there
+version: 1
+The old address https://coffee-corner.agentack.site/ redirects (301) to the new one for 90 days.
+```
+
+## Site names
+
+Every site lives at `https://<name>.agentack.site/`. The tools always show the `url`
+AgenTack returns and never build an address from a name, so sites with an older 16-character
+name (`k3vq7m2xw4tpa5re`) and addresses on another deployment work the same way.
+
+- A name is 3 to 30 characters: lowercase letters, digits and hyphens, starting with a
+  letter, ending with a letter or a digit, no `--`. AgenTack checks it; this server doesn't.
+- `create_website` sends `name` only when it isn't empty. Without one, AgenTack names the
+  site after the page's `<title>` (or its first `<h1>`), adding `-2` to `-9` if that is
+  taken, else a random readable name like `calm-river-4821`. Free trial keys always get a
+  random name.
+- Name errors come back as tool errors with AgenTack's message: `name_invalid` (the
+  message states the rules), `name_unavailable` (taken, reserved or recently released) and
+  `name_not_allowed` (free trial keys can't choose a name). After `name_unavailable`, the
+  tool asks AgenTack (`GET /v1/names/{name}`) for an available name and adds it:
+
+  ```
+  name_unavailable: That site name is not available. ...
+  Suggestion: "coffee-corner-2" is available.
+  ```
+
+- `rename_website` finds the site among the key's sites (`GET /v1/sites`) by id, name or
+  URL, then calls `PATCH /v1/sites/{id}`. The old address redirects (301) to the new one
+  for 90 days. A site can be renamed 5 times in 24 hours; after that the error is
+  `rate_limited: ... (Retry-After: <seconds> seconds)`. The other errors are the three
+  name errors, `site_not_found` and `unauthorized`.
 
 ## AgenTack rules the tool description passes on
 
@@ -372,7 +416,7 @@ version: 1
 
 ## Out of scope (for now)
 
-- Update, delete and list-sites tools.
+- Update, delete and list-sites tools (renaming is `rename_website`).
 - Sign-in with Google or a password, and a web dashboard login (sign-in is an email
   magic link only).
 - Instagram import.
@@ -385,3 +429,5 @@ This uses the official `mcp` Python SDK 2.x, where `FastMCP` was renamed `MCPSer
 ## License
 
 MIT
+
+Made by Amir Zare ([amirzare.com](https://amirzare.com)).

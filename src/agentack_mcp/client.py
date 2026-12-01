@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -32,11 +33,15 @@ class ConfigError(AgenTackError):
 class AgenTackAPIError(AgenTackError):
     """The API answered with an error body: `{"error": {"code": ..., "message": ...}}`."""
 
-    def __init__(self, code: str, message: str, status_code: int) -> None:
-        super().__init__(f"{code}: {message}")
+    def __init__(self, code: str, message: str, status_code: int, retry_after: str | None = None) -> None:
+        text = f"{code}: {message}"
+        if retry_after:
+            text += f" (Retry-After: {retry_after} seconds)"
+        super().__init__(text)
         self.code = code
         self.message = message
         self.status_code = status_code
+        self.retry_after = retry_after
 
 
 class AgenTackNetworkError(AgenTackError):
@@ -81,14 +86,14 @@ class AgenTackClient:
             raise ConfigError(f"the server is misconfigured: {API_URL_ENV} is not set.")
         return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout)
 
-    async def create_site(self, files: list[dict[str, Any]]) -> Site:
-        """POST /v1/sites with the given files and return the new site."""
+    async def _request(self, method: str, path: str, json: dict[str, Any] | None = None) -> httpx.Response:
         try:
             async with httpx.AsyncClient(timeout=self.timeout) as http:
-                response = await http.post(
-                    f"{self.api_url}/v1/sites",
+                return await http.request(
+                    method,
+                    f"{self.api_url}{path}",
                     headers={"Authorization": f"Bearer {self.api_key}"},
-                    json={"files": files},
+                    json=json,
                 )
         except httpx.TimeoutException as exc:
             raise AgenTackNetworkError(
@@ -99,36 +104,56 @@ class AgenTackClient:
                 f"network_error: could not reach AgenTack API at {self.api_url} ({type(exc).__name__})"
             ) from exc
 
-        if response.status_code == 201:
+    async def _json_object(self, method: str, path: str, ok: int, json: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The JSON object of a `ok` answer; any other status is the API's error."""
+        response = await self._request(method, path, json)
+        if response.status_code != ok:
+            raise _api_error(response, self.api_url)
+        try:
             body = response.json()
-            return Site(id=body["id"], slug=body["slug"], url=body["url"], version=body["version"])
-        raise _api_error(response, self.api_url)
+        except ValueError:
+            body = None
+        if isinstance(body, dict):
+            return body
+        raise AgenTackAPIError("bad_response", f"{method} {path} did not return a JSON object", response.status_code)
+
+    async def create_site(self, files: list[dict[str, Any]], name: str | None = None) -> Site:
+        """POST /v1/sites with the given files (and `name`, only when one is given) and
+        return the new site. Without a name, AgenTack picks one."""
+        payload: dict[str, Any] = {"files": files}
+        if name:
+            payload["name"] = name
+        return _site(await self._json_object("POST", "/v1/sites", 201, payload), "POST /v1/sites")
+
+    async def check_name(self, name: str) -> dict[str, Any]:
+        """GET /v1/names/{name}: {"name", "available"} and, when it isn't, a "suggestion"."""
+        return await self._json_object("GET", f"/v1/names/{quote(name, safe='')}", 200)
+
+    async def list_sites(self) -> list[dict[str, Any]]:
+        """GET /v1/sites: this key's sites, each with at least "id", "slug" and "url"."""
+        body = await self._json_object("GET", "/v1/sites", 200)
+        sites = body.get("sites")
+        if not isinstance(sites, list):
+            raise AgenTackAPIError("bad_response", "GET /v1/sites did not return a sites list", 200)
+        return [s for s in sites if isinstance(s, dict)]
+
+    async def rename_site(self, site_id: str, name: str) -> Site:
+        """PATCH /v1/sites/{id} with {"name": name}: the renamed site, with its new url."""
+        path = f"/v1/sites/{quote(site_id, safe='')}"
+        return _site(await self._json_object("PATCH", path, 200, {"name": name}), f"PATCH {path}")
 
     async def get_account(self) -> dict[str, Any]:
         """GET /v1/account: the key's kind, usage and limits, as the API sends them."""
-        try:
-            async with httpx.AsyncClient(timeout=self.timeout) as http:
-                response = await http.get(
-                    f"{self.api_url}/v1/account", headers={"Authorization": f"Bearer {self.api_key}"}
-                )
-        except httpx.TimeoutException as exc:
-            raise AgenTackNetworkError(
-                f"timeout: AgenTack API at {self.api_url} did not answer within {self.timeout:g} s"
-            ) from exc
-        except httpx.HTTPError as exc:
-            raise AgenTackNetworkError(
-                f"network_error: could not reach AgenTack API at {self.api_url} ({type(exc).__name__})"
-            ) from exc
+        return await self._json_object("GET", "/v1/account", 200)
 
-        if response.status_code == 200:
-            try:
-                body = response.json()
-            except ValueError:
-                body = None
-            if isinstance(body, dict):
-                return body
-            raise AgenTackAPIError("bad_response", "GET /v1/account did not return a JSON object", response.status_code)
-        raise _api_error(response, self.api_url)
+
+def _site(body: dict[str, Any], what: str) -> Site:
+    """A site from the API's answer. Its url is always the API's: never built from the slug,
+    which is either an old 16-character id or a chosen name."""
+    try:
+        return Site(id=str(body["id"]), slug=str(body["slug"]), url=str(body["url"]), version=int(body["version"]))
+    except (KeyError, TypeError, ValueError):
+        raise AgenTackAPIError("bad_response", f"{what} did not return id, slug, url and version", 200) from None
 
 
 # GET /v1/account, in words. Every number comes from the API; nothing is hard-coded here.
@@ -213,7 +238,8 @@ def account_limits_line(account: dict[str, Any]) -> str | None:
 def _api_error(response: httpx.Response, api_url: str) -> AgenTackAPIError:
     try:
         error = response.json()["error"]
-        return AgenTackAPIError(str(error["code"]), str(error["message"]), response.status_code)
+        retry_after = response.headers.get("Retry-After", "").strip() or None
+        return AgenTackAPIError(str(error["code"]), str(error["message"]), response.status_code, retry_after)
     except (ValueError, KeyError, TypeError):
         # Not an AgenTack error body (e.g. a proxy page or another app on that port):
         # name the URL tried, since a wrong AGENTACK_API_URL is the usual cause.

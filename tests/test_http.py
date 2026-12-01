@@ -20,7 +20,7 @@ API_URL = "http://agentack.test"
 CALLER_KEY = "ap_caller_key_456"
 ENV_KEY = "ap_env_key_must_not_be_used"
 FILES = [{"path": "index.html", "content": "<h1>Hi</h1>"}]
-CREATED = {"id": "s_1", "slug": "coffee", "url": "https://sites.test/s/coffee/", "version": 1}
+CREATED = {"id": "s_1", "slug": "coffee", "url": "https://coffee.sites.test/", "version": 1}
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +29,7 @@ def env(monkeypatch):
     monkeypatch.delenv("AGENTACK_API_KEY", raising=False)
 
 
-def call(headers: dict, arguments: dict | None = None, *, app=None, host: str = "mcp.test"):
+def call(headers: dict, arguments: dict | None = None, *, app=None, host: str = "mcp.test", tool: str = "create_website"):
     app = app or http_app(bind_host="0.0.0.0")
 
     async def run():
@@ -41,7 +41,7 @@ def call(headers: dict, arguments: dict | None = None, *, app=None, host: str = 
                 tools = await client.list_tools()
                 if arguments is None:
                     return tools, None, ""
-                result = await client.call_tool("create_website", arguments)
+                result = await client.call_tool(tool, arguments)
         text = "\n".join(c.text for c in result.content if getattr(c, "text", None))
         return tools, result, text
 
@@ -55,11 +55,30 @@ def test_caller_key_is_forwarded_as_bearer():
     _, result, text = call({"Authorization": f"Bearer {CALLER_KEY}"}, {"files": FILES})
 
     assert not result.is_error
-    assert "https://sites.test/s/coffee/" in text
+    assert "https://coffee.sites.test/" in text
     request = route.calls.last.request
     assert request.headers["Authorization"] == f"Bearer {CALLER_KEY}"
     assert json.loads(request.content)["files"][0]["encoding"] == "utf8"
     assert CALLER_KEY not in result.model_dump_json()
+
+
+@respx.mock
+def test_rename_uses_the_callers_key(monkeypatch):
+    monkeypatch.setenv("AGENTACK_API_KEY", ENV_KEY)
+    sites = {"sites": [CREATED]}
+    renamed = {**CREATED, "slug": "tea", "url": "https://tea.sites.test/"}
+    listing = respx.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json=sites))
+    patch = respx.patch(f"{API_URL}/v1/sites/s_1").mock(return_value=httpx.Response(200, json=renamed))
+
+    tools, result, text = call(
+        {"Authorization": f"Bearer {CALLER_KEY}"}, {"site": "coffee", "new_name": "tea"}, tool="rename_website"
+    )
+
+    assert "rename_website" in [t.name for t in tools.tools]
+    assert not result.is_error and text.startswith("Renamed: https://tea.sites.test/")
+    for route in (listing, patch):
+        assert route.calls.last.request.headers["Authorization"] == f"Bearer {CALLER_KEY}"
+    assert CALLER_KEY not in result.model_dump_json() and ENV_KEY not in result.model_dump_json()
 
 
 @respx.mock
@@ -99,7 +118,7 @@ def test_api_error_passes_through_and_key_is_redacted():
 def test_tools_can_be_listed_without_a_key():
     tools, _, _ = call({})
 
-    assert [t.name for t in tools.tools] == ["create_website", "account_status"]
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
     for tool in tools.tools:
         assert "ctx" not in json.dumps(tool.input_schema)
 
@@ -132,7 +151,7 @@ def test_allowed_hosts_accepts_configured_host():
 
     tools, _, _ = call({}, app=app, host="mcp.example.com")
 
-    assert [t.name for t in tools.tools] == ["create_website", "account_status"]
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
 
 
 def test_http_mode_refuses_to_start_with_a_shared_key(monkeypatch, capsys):
@@ -166,7 +185,7 @@ def test_http_mode_starts_uvicorn_with_allowed_hosts(monkeypatch):
 
     assert started["host"] == "0.0.0.0" and started["port"] == 9999
     tools, _, _ = call({}, app=started["app"], host="mcp.example.com")
-    assert [t.name for t in tools.tools] == ["create_website", "account_status"]
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
 
 
 def _plain(method: str, path: str = "/mcp", app=None):

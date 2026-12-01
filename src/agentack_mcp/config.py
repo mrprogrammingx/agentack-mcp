@@ -39,7 +39,7 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class OAuthConfig:
-    public_url: str  # issuer, no trailing slash, e.g. https://agentack-mcp.example.com
+    public_url: str  # issuer, no trailing slash, e.g. https://mcp.example.com
     db_path: str
     encryption_key: bytes = field(repr=False)
     mail_from: str
@@ -77,7 +77,7 @@ def _public_url(raw: str) -> str:
     url = raw.strip().rstrip("/")
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.path or parts.query or parts.fragment:
-        raise ConfigError(f"{PUBLIC_URL_ENV} must be an origin like https://agentack-mcp.example.com (no path)")
+        raise ConfigError(f"{PUBLIC_URL_ENV} must be an origin like https://mcp.example.com (no path)")
     if parts.scheme == "http" and parts.hostname not in LOOPBACK_HOSTS:
         raise ConfigError(f"{PUBLIC_URL_ENV} must use https (http only for localhost)")
     return url
