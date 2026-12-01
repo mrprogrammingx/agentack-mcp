@@ -77,7 +77,7 @@ as the AgenTack RUNBOOK says ("Internal key endpoint"): generate the shared secr
 openssl rand -hex 32
 ```
 
-and put it in `/opt/agentpages/.env` as `AGENTACK_INTERNAL_SECRET`, then
+and put it in `/opt/agentack/.env` as `AGENTACK_INTERNAL_SECRET`, then
 `docker compose up -d --wait` there. Keep the value for step c.
 
 ### b. Resend: a verified sending domain
@@ -109,7 +109,7 @@ MCP_PUBLIC_URL=https://<mcp-hostname>
 MCP_ENCRYPTION_KEY=<the base64 key>
 RESEND_API_KEY=<the Resend API key>
 MAIL_FROM=AgenTack <noreply@<your verified domain>>
-AGENTACK_INTERNAL_SECRET=<the same value as in /opt/agentpages/.env>
+AGENTACK_INTERNAL_SECRET=<the same value as in /opt/agentack/.env>
 MCP_CLIENT_IP_HEADER=CF-Connecting-IP
 ```
 
@@ -144,9 +144,10 @@ app. If the limits line is missing, the MCP server could not reach AgenTack's
 `GET /v1/account` within 2 seconds (the log says `signed-in page without limits`); sign-in
 still works.
 
-The server has two tools, `create_website` and `account_status`. To check both after a
-deploy, ask the assistant for its AgenTack account status: it should answer with the
-key's kind, sites and updates used, and its limits.
+The server has three tools, `create_website`, `rename_website` and `account_status`. To
+check after a deploy, ask the assistant for its AgenTack account status: it should answer
+with the key's kind, sites and updates used, and its limits. Then ask it to publish a page
+and to rename it: it should answer with the `url` AgenTack returned, then the new one.
 
 ### Data and privacy
 

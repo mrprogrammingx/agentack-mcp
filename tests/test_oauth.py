@@ -51,7 +51,7 @@ KEPT_ACCOUNT = {
     "next_step": "This key has the free-trial limits. To have them lifted, email help@example.com.",
     "contact": "help@example.com",
 }
-CREATED = {"id": "s_1", "slug": "coffee", "url": "https://sites.test/s/coffee/", "version": 1}
+CREATED = {"id": "s_1", "slug": "coffee", "url": "https://coffee.sites.test/", "version": 1}
 
 
 class Clock:
@@ -391,8 +391,8 @@ def test_full_flow_publishes_with_the_accounts_key(config, clock, mocks):
     tokens, tools, result = run(config, clock, mocks, scenario)
     assert tokens["token_type"] == "Bearer" and tokens["expires_in"] == 3600 and tokens["scope"] == "publish"
     assert tokens["access_token"].startswith("apm_at_") and tokens["refresh_token"].startswith("apm_rt_")
-    assert [t.name for t in tools.tools] == ["create_website", "account_status"]
-    assert not result.is_error and "https://sites.test/s/coffee/" in text_of(result)
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
+    assert not result.is_error and "https://coffee.sites.test/" in text_of(result)
     assert mocks.publish.calls.last.request.headers["Authorization"] == f"Bearer {ACCOUNT_KEY}"
     # The internal endpoint got the verified email and the internal secret.
     internal = mocks.internal.calls.last.request
@@ -825,7 +825,7 @@ def test_raw_agentack_keys_still_work(config, clock, mocks):
         return await h.mcp(RAW_KEY)
 
     tools, result = run(config, clock, mocks, scenario)
-    assert [t.name for t in tools.tools] == ["create_website", "account_status"]
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
     assert not result.is_error
     assert mocks.publish.calls.last.request.headers["Authorization"] == f"Bearer {RAW_KEY}"
     assert RAW_KEY not in result.model_dump_json()

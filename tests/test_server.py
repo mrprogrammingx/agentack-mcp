@@ -42,7 +42,7 @@ def test_tool_is_listed_with_limits_and_sandbox_rules():
             return await client.list_tools()
 
     tools = asyncio.run(run()).tools
-    assert [t.name for t in tools] == ["create_website", "account_status"]
+    assert [t.name for t in tools] == ["create_website", "rename_website", "account_status"]
     description = tools[0].description
     for needle in ("index.html", "100 files", "1 MiB", "5 MiB", "10 sites", "webp", "ES modules", "localStorage"):
         assert needle in description
@@ -61,18 +61,18 @@ def test_account_status_takes_no_arguments_and_says_when_to_call_it():
 
 
 @respx.mock
-def test_success_returns_url_id_slug_version(env):
+def test_success_returns_url_id_name_version(env):
     route = respx.post(f"{API_URL}/v1/sites").mock(
         return_value=httpx.Response(
-            201, json={"id": "s_1", "slug": "coffee", "url": "http://localhost:8001/coffee/", "version": 1}
+            201, json={"id": "s_1", "slug": "coffee", "url": "http://coffee.localhost:8001/", "version": 1}
         )
     )
 
     result, text = call({"files": FILES})
 
     assert not result.is_error
-    assert "http://localhost:8001/coffee/" in text
-    assert "id: s_1" in text and "slug: coffee" in text and "version: 1" in text
+    assert "http://coffee.localhost:8001/" in text
+    assert "id: s_1" in text and "name: coffee" in text and "version: 1" in text
     request = route.calls.last.request
     assert request.url.path == "/v1/sites"
     assert request.headers["Authorization"] == f"Bearer {API_KEY}"
@@ -298,3 +298,216 @@ def test_account_status_network_error(env):
 
     assert result.is_error and text.startswith("network_error:")
     assert_no_key(result, text)
+
+
+# Site names: create_website's `name`, and rename_website
+
+SITE_ID = "0b6f3f8e-1c2d-4e5f-8a9b-0c1d2e3f4a5b"
+OLD_SLUG = "k3vq7m2xw4tpa5re"
+
+
+def api_error(status_code: int, code: str, message: str, headers: dict | None = None) -> httpx.Response:
+    return httpx.Response(status_code, headers=headers, json={"error": {"code": code, "message": message}})
+
+
+def test_create_website_name_is_optional_and_described():
+    async def run():
+        async with Client(mcp) as client:
+            return await client.list_tools()
+
+    tool = {t.name: t for t in asyncio.run(run()).tools}["create_website"]
+    assert tool.input_schema["required"] == ["files"]
+    assert "<title>" in tool.input_schema["properties"]["name"]["description"]
+    for needle in ("`name`", "3 to 30", "<title>", "random", "name_unavailable", "name_not_allowed", "rename_website"):
+        assert needle in tool.description
+
+
+@respx.mock
+def test_create_website_sends_the_name(env):
+    route = respx.post(f"{API_URL}/v1/sites").mock(
+        return_value=httpx.Response(
+            201, json={"id": SITE_ID, "slug": "my-cafe", "url": "https://my-cafe.sites.test/", "version": 1}
+        )
+    )
+
+    result, text = call({"files": FILES, "name": " my-cafe "})
+
+    assert not result.is_error
+    assert json.loads(route.calls.last.request.content) == {"files": FILES, "name": "my-cafe"}
+    assert text.startswith("Published: https://my-cafe.sites.test/\n") and "name: my-cafe" in text
+
+
+@respx.mock
+@pytest.mark.parametrize("name", ["", "   "])
+def test_create_website_leaves_an_empty_name_out(env, name):
+    route = respx.post(f"{API_URL}/v1/sites").mock(
+        return_value=httpx.Response(
+            201, json={"id": SITE_ID, "slug": OLD_SLUG, "url": f"https://{OLD_SLUG}.sites.test/", "version": 1}
+        )
+    )
+
+    result, text = call({"files": FILES, "name": name})
+
+    assert not result.is_error
+    assert json.loads(route.calls.last.request.content) == {"files": FILES}
+    assert f"Published: https://{OLD_SLUG}.sites.test/" in text
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "status_code, code, message",
+    [
+        (400, "name_invalid", "A site name is 3 to 30 characters: lowercase letters a-z, digits and hyphens."),
+        (403, "name_not_allowed", "Free trial keys can't choose a site name; trial sites get a random one."),
+    ],
+)
+def test_create_website_name_errors_are_passed_through(env, status_code, code, message):
+    respx.post(f"{API_URL}/v1/sites").mock(return_value=api_error(status_code, code, message))
+    names = respx.get(url__startswith=f"{API_URL}/v1/names/")
+
+    result, text = call({"files": FILES, "name": "My Cafe"})
+
+    assert result.is_error
+    assert text == f"{code}: {message}"
+    assert not names.called
+    assert_no_key(result, text)
+
+
+@respx.mock
+def test_create_website_name_unavailable_adds_the_suggestion(env):
+    respx.post(f"{API_URL}/v1/sites").mock(return_value=api_error(409, "name_unavailable", "That site name is not available."))
+    check = respx.get(f"{API_URL}/v1/names/my-cafe").mock(
+        return_value=httpx.Response(200, json={"name": "my-cafe", "available": False, "suggestion": "my-cafe-2"})
+    )
+
+    result, text = call({"files": FILES, "name": "my-cafe"})
+
+    assert result.is_error
+    assert text == 'name_unavailable: That site name is not available.\nSuggestion: "my-cafe-2" is available.'
+    assert check.calls.last.request.headers["Authorization"] == f"Bearer {API_KEY}"
+    assert_no_key(result, text)
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "check_response",
+    [
+        api_error(429, "rate_limited", "Too many name checks", {"Retry-After": "12"}),
+        httpx.Response(200, json={"name": "my-cafe", "available": True}),
+    ],
+)
+def test_create_website_name_unavailable_without_a_suggestion(env, check_response):
+    respx.post(f"{API_URL}/v1/sites").mock(return_value=api_error(409, "name_unavailable", "That site name is not available."))
+    respx.get(f"{API_URL}/v1/names/my-cafe").mock(return_value=check_response)
+
+    result, text = call({"files": FILES, "name": "my-cafe"})
+
+    assert result.is_error
+    assert text == "name_unavailable: That site name is not available."
+
+
+def test_rename_website_is_described():
+    async def run():
+        async with Client(mcp) as client:
+            return await client.list_tools()
+
+    tool = {t.name: t for t in asyncio.run(run()).tools}["rename_website"]
+    assert sorted(tool.input_schema["required"]) == ["new_name", "site"]
+    for needle in ("id", "current name", "90 days", "301", "5 times", "Retry-After", "name_unavailable", "site_not_found"):
+        assert needle in tool.description
+
+
+SITES = [
+    {"id": "11111111-1c2d-4e5f-8a9b-0c1d2e3f4a5b", "slug": "other", "url": "https://other.sites.test/", "version": 1},
+    {"id": SITE_ID, "slug": OLD_SLUG, "url": f"https://{OLD_SLUG}.sites.test/", "version": 2},
+]
+RENAMED = {"id": SITE_ID, "slug": "my-cafe", "url": "https://my-cafe.sites.test/", "version": 2}
+
+
+def rename(arguments: dict, patch_response: httpx.Response | None = None):
+    respx.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": SITES}))
+    route = respx.patch(f"{API_URL}/v1/sites/{SITE_ID}").mock(return_value=patch_response or httpx.Response(200, json=RENAMED))
+    result, text = call(arguments, tool="rename_website")
+    return route, result, text
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "site", [SITE_ID, OLD_SLUG, OLD_SLUG.upper(), f"https://{OLD_SLUG}.sites.test/", f"https://{OLD_SLUG}.sites.test"]
+)
+def test_rename_website_by_id_name_or_url(env, site):
+    route, result, text = rename({"site": site, "new_name": "my-cafe"})
+
+    assert not result.is_error
+    request = route.calls.last.request
+    assert request.headers["Authorization"] == f"Bearer {API_KEY}"
+    assert json.loads(request.content) == {"name": "my-cafe"}
+    assert text.startswith("Renamed: https://my-cafe.sites.test/\n")
+    assert "name: my-cafe" in text
+    assert f"The old address https://{OLD_SLUG}.sites.test/ redirects (301) to the new one for 90 days." in text
+    assert_no_key(result, text)
+
+
+@respx.mock
+def test_rename_website_unknown_site(env):
+    route, result, text = rename({"site": "no-such-site", "new_name": "my-cafe"})
+
+    assert result.is_error
+    assert text.startswith("site_not_found:") and "no-such-site" in text
+    assert not route.called
+
+
+@respx.mock
+@pytest.mark.parametrize("arguments", [{"site": " ", "new_name": "x-y-z"}, {"site": OLD_SLUG, "new_name": " "}])
+def test_rename_website_needs_both_arguments(env, arguments):
+    sites = respx.get(f"{API_URL}/v1/sites")
+
+    result, text = call(arguments, tool="rename_website")
+
+    assert result.is_error and "required" in text
+    assert not sites.called
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    "response, expected",
+    [
+        (api_error(400, "name_invalid", "A site name is 3 to 30 characters."), "name_invalid: A site name is 3 to 30 characters."),
+        (api_error(403, "name_not_allowed", "Free trial keys can't."), "name_not_allowed: Free trial keys can't."),
+        (api_error(404, "site_not_found", "site not found"), "site_not_found: site not found"),
+        (api_error(401, "unauthorized", "invalid API key"), "unauthorized: invalid API key"),
+        (
+            api_error(429, "rate_limited", "This site was renamed 5 times in the last 24 hours; try again later.", {"Retry-After": "7200"}),
+            "rate_limited: This site was renamed 5 times in the last 24 hours; try again later. (Retry-After: 7200 seconds)",
+        ),
+    ],
+)
+def test_rename_website_errors_are_passed_through(env, response, expected):
+    _, result, text = rename({"site": OLD_SLUG, "new_name": "my-cafe"}, response)
+
+    assert result.is_error
+    assert text == expected
+    assert_no_key(result, text)
+
+
+@respx.mock
+def test_rename_website_name_unavailable_adds_the_suggestion(env):
+    respx.get(f"{API_URL}/v1/names/my-cafe").mock(
+        return_value=httpx.Response(200, json={"name": "my-cafe", "available": False, "suggestion": "my-cafe-3"})
+    )
+
+    _, result, text = rename({"site": OLD_SLUG, "new_name": "my-cafe"}, api_error(409, "name_unavailable", "Not available."))
+
+    assert result.is_error
+    assert text == 'name_unavailable: Not available.\nSuggestion: "my-cafe-3" is available.'
+
+
+@respx.mock
+def test_rename_website_list_error_is_passed_through(env):
+    respx.get(f"{API_URL}/v1/sites").mock(return_value=api_error(401, "key_expired", "this trial key has expired"))
+    route = respx.patch(url__startswith=f"{API_URL}/v1/sites/")
+
+    result, text = call({"site": OLD_SLUG, "new_name": "my-cafe"}, tool="rename_website")
+
+    assert result.is_error and text == "key_expired: this trial key has expired"
+    assert not route.called
