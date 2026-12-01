@@ -77,7 +77,7 @@ as the AgenTack RUNBOOK says ("Internal key endpoint"): generate the shared secr
 openssl rand -hex 32
 ```
 
-and put it in `/opt/agentpages/.env` as `AGENTACK_INTERNAL_SECRET`, then
+and put it in `/opt/agentack/.env` as `AGENTACK_INTERNAL_SECRET`, then
 `docker compose up -d --wait` there. Keep the value for step c.
 
 ### b. Resend: a verified sending domain
@@ -109,7 +109,7 @@ MCP_PUBLIC_URL=https://<mcp-hostname>
 MCP_ENCRYPTION_KEY=<the base64 key>
 RESEND_API_KEY=<the Resend API key>
 MAIL_FROM=AgenTack <noreply@<your verified domain>>
-AGENTACK_INTERNAL_SECRET=<the same value as in /opt/agentpages/.env>
+AGENTACK_INTERNAL_SECRET=<the same value as in /opt/agentack/.env>
 MCP_CLIENT_IP_HEADER=CF-Connecting-IP
 ```
 
