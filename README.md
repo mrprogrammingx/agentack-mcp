@@ -37,9 +37,9 @@ key's limits and usage.
     (`GET /v1/names/{name}`).
   - `account_status()`, no arguments: the key's kind (`trial`, `kept` or `standard`),
     sites and updates used of its limits, upload limits and rules, and how to have trial
-    limits lifted, all from AgenTack's `GET /v1/account`. Its description tells the model
-    to call it before publishing when unsure, and after a `trial_limit` or
-    `site_limit_reached` error, instead of guessing. Example answer:
+    limits lifted, all from AgenTack's `GET /v1/account`. Its description says it answers
+    whether there is room for another site or update, including after a `trial_limit` or
+    `site_limit_reached` error. Example answer:
 
     ```
     Kept free key: 3 of 3 sites used, 4 of 10 updates used.

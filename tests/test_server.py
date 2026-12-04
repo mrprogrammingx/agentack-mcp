@@ -49,14 +49,14 @@ def test_tool_is_listed_with_limits_and_sandbox_rules():
     assert "account_status" in description
 
 
-def test_account_status_takes_no_arguments_and_says_when_to_call_it():
+def test_account_status_takes_no_arguments_and_says_what_it_answers():
     async def run():
         async with Client(mcp) as client:
             return await client.list_tools()
 
     tool = {t.name: t for t in asyncio.run(run()).tools}["account_status"]
     assert not tool.input_schema.get("properties")
-    for needle in ("before publishing", "trial_limit", "site_limit_reached", "instead of guessing"):
+    for needle in ("room for another site", "trial_limit", "site_limit_reached", "written for the user"):
         assert needle in tool.description
 
 
@@ -720,9 +720,25 @@ def test_update_and_get_descriptions_say_contents_are_not_returned():
             return await client.list_tools()
 
     tools = {t.name: t for t in asyncio.run(run()).tools}
-    update = tools["update_website"].description
-    for needle in ("replaces the whole site", "Send every file", "removed", "can't return their contents", "account_status"):
+    update = " ".join(tools["update_website"].description.split())
+    for needle in ("replaces the whole site", "only the files sent", "removed", "not their contents", "account_status"):
         assert needle in update
     assert "never file contents" in tools["get_website"].description
     assert tools["update_website"].input_schema["properties"]["files"] == tools["create_website"].input_schema["properties"]["files"]
-    assert "can't be undone" in tools["delete_website"].description
+    assert "permanent" in tools["delete_website"].description
+
+
+def test_descriptions_state_facts_not_instructions():
+    """Descriptions say what a tool does and returns; they don't tell the model what to do."""
+
+    async def run():
+        async with Client(mcp) as client:
+            return await client.list_tools()
+
+    banned = ("Ask the user", "Call ", "Use it", "call the tool again")
+    for tool in asyncio.run(run()).tools:
+        texts = [tool.description or ""]
+        texts += [p.get("description", "") for p in (tool.input_schema.get("properties") or {}).values()]
+        for text in texts:
+            for phrase in banned:
+                assert phrase.lower() not in text.lower(), (tool.name, phrase)
