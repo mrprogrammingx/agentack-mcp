@@ -402,7 +402,7 @@ name (`k3vq7m2xw4tpa5re`) and addresses on another deployment work the same way.
 - `rename_website` finds the site among the key's sites (`GET /v1/sites`) by id, name or
   URL, then calls `PATCH /v1/sites/{id}`. The old address redirects (301) to the new one
   for 90 days. A site can be renamed 5 times in 24 hours; after that the error is
-  `rate_limited: ... (Retry-After: 3600 seconds)`, with the number of seconds to wait. The other errors are the three
+  `rate_limited: ...` (with a Retry-After header: the number of seconds to wait). The other errors are the three
   name errors, `site_not_found` and `unauthorized`.
 
 ## AgenTack rules the tool description passes on
