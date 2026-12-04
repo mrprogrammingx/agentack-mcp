@@ -59,47 +59,46 @@ NAME_RULES = (
 )
 
 CREATE_WEBSITE_DESCRIPTION = f"""\
-Publish a static website on AgenTack and return its public URL.
+Publishes a static website on AgenTack and returns its public URL, id, name and version.
 
-Pass every file of the site in `files`. Each file has a `path` (relative, e.g.
+`files` holds every file of the site. Each file has a `path` (relative, e.g.
 "index.html" or "css/style.css"), its `content`, and an `encoding`: "utf8" for text
 files (the default) or "base64" for binary files such as images.
 
 `name` (optional) is the site's name, which is part of its address: {NAME_RULES}.
-Leave it out unless the user asked for a name: without one, AgenTack names the site after
-the page's title tag (or its first h1 heading), adding -2 to -9 if that is taken, else a
-random readable name like calm-river-4821. So give index.html a short, meaningful title. Free
-trial keys always get a random name and can't choose one (name_not_allowed: call again
-without `name`). Give the user the URL the tool returns; never build an address from the
-name. To change the name later, use `rename_website`.
+Without a name, AgenTack names the site after the page's title tag (or its first h1
+heading), adding -2 to -9 if that is taken, else a random readable name like
+calm-river-4821. Free trial keys always get a random name and can't choose one. The
+returned URL is the site's address; it is not always the name plus a fixed domain.
+`rename_website` changes the name later.
 
 Limits (the API rejects anything else):
 - `index.html` is required at the root.
 - Allowed extensions: html, css, js, svg, png, jpg, jpeg, webp, ico, txt, json.
 - At most 100 files per site, 1 MiB per file after decoding, 5 MiB per request.
 - At most 10 sites per API key.
-These are the standard limits. A key can have lower ones (free trial keys: fewer
-sites, files and file types, no scripts): call `account_status` to see this key's.
+These are the standard limits. A key can have lower ones (free trial keys: fewer sites,
+files and file types, no scripts). `account_status` reports this key's limits and usage.
 
 Sandbox rules (sites are served in a sandbox with an opaque origin):
-- Only classic script tags with a src attribute work. No ES modules (`type="module"`,
-  `import`).
-- No fetch/XHR of the site's own files: inline any data in a JS file or the HTML.
-- No localStorage, sessionStorage or cookies.
-- No external network resources: no CDNs, web fonts, remote images or APIs.
-  Ship everything as files in the site, or inline it.
+- Only classic script tags with a src attribute run. ES modules (`type="module"`,
+  `import`) don't.
+- Fetch and XHR of the site's own files fail; data inlined in a JS file or the HTML works.
+- localStorage, sessionStorage and cookies are unavailable.
+- External network resources (CDNs, web fonts, remote images, APIs) don't load; only
+  files in the site, or inlined content, do.
 
 On an error the tool returns the API's error code and message, such as
-`index_missing: index.html is required at the root` (other codes include path_invalid,
-payload_too_large and validation_error). Fix the files and
-call the tool again. After a trial_limit or site_limit_reached error, call
-`account_status` instead of guessing what is allowed. Name errors: name_invalid (the
-message states the rules), name_unavailable (taken, reserved or recently released; the
-error names an available suggestion), name_not_allowed (free trial key).
+`index_missing: index.html is required at the root`. Other codes include path_invalid,
+payload_too_large, validation_error, trial_limit and site_limit_reached (the key's
+limits, which `account_status` reports), name_invalid (the message states the rules),
+name_unavailable (taken, reserved or recently released; the error names an available
+suggestion) and name_not_allowed (free trial keys can't choose a name).
 """
 
 RENAME_WEBSITE_DESCRIPTION = f"""\
-Rename one of this key's AgenTack sites, which changes its address, and return the new URL.
+Renames one of this key's AgenTack sites, which changes its address, and returns the new
+URL, id, name and version.
 
 `site` is the site's id, its current name, or its current URL. `new_name` is the new
 name: {NAME_RULES}. The old address redirects (301) to the new one for 90 days. A site
@@ -108,8 +107,8 @@ can be renamed at most 5 times in 24 hours, and free trial keys can't rename.
 On an error the tool returns the API's error code and message, such as
 `name_invalid: The name must be 3 to 30 characters`. The codes are name_invalid,
 name_unavailable (the error names an available suggestion), name_not_allowed (free trial
-key), site_not_found, unauthorized, or rate_limited (with Retry-After: wait that many
-seconds before trying again).
+key), site_not_found, unauthorized, and rate_limited (with a Retry-After header: the
+number of seconds until the next rename is allowed).
 """
 
 OLD_ADDRESS_REDIRECT_DAYS = 90
@@ -118,42 +117,40 @@ NAME_HOLD_DAYS = 90
 SITE_FIELD = "The site's id, its current name, or its current URL."
 
 UPDATE_WEBSITE_DESCRIPTION = """\
-Replace every file of one of this key's AgenTack sites with a new version. The address
-stays the same and the version number goes up by one.
+Replaces every file of one of this key's AgenTack sites with a new version and returns
+the URL, id, name and new version. The address stays the same and the version number
+goes up by one.
 
 `site` is the site's id, its current name, or its current URL. `files` has exactly the
 same shape as in `create_website`: each file has a `path`, its `content`, and an
 `encoding` ("utf8" or "base64").
 
-This replaces the whole site. Send every file of the new version, not just the changed
-ones: any file you leave out is removed from the site. `get_website` lists a site's file
-paths and sizes but can't return their contents, so to edit a site you need the full
-files you published (or still have), or you must rebuild them.
+The update replaces the whole site: the new version holds only the files sent, and any
+file not sent is removed. `get_website` returns a site's file paths and sizes but not
+their contents, so an edit needs the full files from when the site was published, or
+rebuilt ones.
 
 The same limits and sandbox rules as `create_website` apply (index.html at the root, the
 allowed file types, files and sizes). Updates count toward the key's update limit, which
 depends on its plan: free keys (trial and kept) have a small number of updates, standard
-keys have no update limit. Call `account_status` to see this key's limits and how many updates it has used.
+keys have no update limit. `account_status` reports the key's update limit and usage.
 
 On an error the tool returns the API's error code and message, such as
 `index_missing: index.html is required at the root`. Other codes include path_invalid,
-payload_too_large, validation_error, trial_limit (the key's update limit or file rules;
-call `account_status`), site_not_found and unauthorized. Fix the files and call the tool
-again.
+payload_too_large, validation_error, trial_limit (the key's update limit or file rules,
+which `account_status` reports), site_not_found and unauthorized.
 """
 
 DELETE_WEBSITE_DESCRIPTION = f"""\
-Delete one of this key's AgenTack sites. This can't be undone: every file is removed and
-the site stops being served at once.
+Deletes one of this key's AgenTack sites. The deletion is permanent: every file is
+removed and the site stops being served at once.
 
 `site` is the site's id, its current name, or its current URL.
 
-The site no longer counts toward the key's site limit, so the key can publish another.
-Its address is freed for this key: the same key can use the name again. Other keys can't
-take the name for {NAME_HOLD_DAYS} days, so nobody else can put a site at an address
-people still have. Old addresses from earlier renames stop redirecting.
-
-Ask the user before deleting a site unless they clearly asked for it.
+The site no longer counts toward the key's site limit. Its address is freed for this
+key: the same key can use the name again. Other keys can't take the name for
+{NAME_HOLD_DAYS} days, so nobody else can put a site at an address people still have.
+Old addresses from earlier renames stop redirecting.
 
 On an error the tool returns the API's error code and message, such as
 `site_not_found: none of this key's sites has that id, name or URL`. Other codes include
@@ -161,26 +158,26 @@ unauthorized and key_expired.
 """
 
 LIST_WEBSITES_DESCRIPTION = """\
-List this key's AgenTack sites: for each one its name, URL, version and when it was
+Lists this key's AgenTack sites: for each one its name, URL, version and when it was
 last updated, one site per line. Takes no arguments.
 
-Use it to find a site before `get_website`, `update_website`, `rename_website` or
-`delete_website`, or to tell the user what they have published. A key has at most 10
-sites (fewer on free trial keys; `account_status` shows this key's limit).
+The names and URLs it returns are accepted as `site` by `get_website`,
+`update_website`, `rename_website` and `delete_website`. A key has at most 10 sites
+(fewer on free trial keys); `account_status` reports this key's limit.
 
 On an error the tool returns the API's error code and message, such as
 `unauthorized: invalid API key`.
 """
 
 GET_WEBSITE_DESCRIPTION = """\
-Show one of this key's AgenTack sites: its id, name, URL, version, when it was created
-and last updated, and its files as paths with sizes in bytes.
+Returns one of this key's AgenTack sites: its id, name, URL, version, when it was
+created and last updated, and its files as paths with sizes in bytes.
 
 `site` is the site's id, its current name, or its current URL.
 
-The API returns file paths and sizes only, never file contents. To edit a site with
-`update_website` you need the full files you published (or still have), or you must
-rebuild them, because an update replaces every file.
+The API returns file paths and sizes only, never file contents. Because `update_website`
+replaces every file, an edit needs the full files from when the site was published, or
+rebuilt ones.
 
 On an error the tool returns the API's error code and message, such as
 `site_not_found: none of this key's sites has that id, name or URL`. Other codes include
@@ -188,28 +185,28 @@ unauthorized and key_expired.
 """
 
 CHECK_SITE_NAME_DESCRIPTION = f"""\
-Check whether this key could give a site a name now, before calling `create_website` with
-`name` or `rename_website`. Returns whether the name is available and, if it isn't, an
-available suggestion (the name with -2 to -9 added, else a random readable name).
+Reports whether this key could give a site a given name now, as `create_website`'s `name`
+or `rename_website`'s `new_name`, and, if it can't, an available suggestion (the name
+with -2 to -9 added, else a random readable name).
 
-`name` is the name to check: {NAME_RULES}. Uppercase letters are lowercased.
-A name is unavailable when another site has it, it is reserved, or it was given up in the
-last {NAME_HOLD_DAYS} days. At most 30 checks a minute per key.
+`name` is the name to check: {NAME_RULES}. Uppercase letters are lowercased. A name is
+unavailable when another site has it, it is reserved, or it was given up in the last
+{NAME_HOLD_DAYS} days. Each key has at most 30 checks a minute.
 
 On an error the tool returns the API's error code and message, such as
 `name_invalid: The name must be 3 to 30 characters`. Other codes include name_not_allowed
 (free trial keys can't choose names), unauthorized, and rate_limited (with a Retry-After
-header: wait that many seconds before trying again).
+header: the number of seconds until the next check is allowed).
 """
 
 ACCOUNT_STATUS_DESCRIPTION = """\
-Show this AgenTack key's kind (trial, kept or standard), how many sites and updates it
-has used of its limits, its upload limits and rules, and what to do to have the limits
-lifted.
+Reports this AgenTack key's kind (trial, kept or standard), how many sites and updates
+it has used of its limits, its upload limits and rules, and how to have the limits
+lifted. Takes no arguments.
 
-Call it before publishing when you're unsure whether there is room for another site or
-whether the files fit the key's rules, and after a trial_limit or site_limit_reached
-error, instead of guessing. Pass the summary's last step on to the user as written.
+It answers whether there is room for another site or update and which files fit the
+key's rules, including after a trial_limit or site_limit_reached error. The summary's
+last line is the step that has the limits lifted, written for the user.
 """
 
 # Hints for clients and directories. create_website publishes a public site (open world);
