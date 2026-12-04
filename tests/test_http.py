@@ -118,7 +118,7 @@ def test_api_error_passes_through_and_key_is_redacted():
 def test_tools_can_be_listed_without_a_key():
     tools, _, _ = call({})
 
-    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "update_website", "delete_website", "list_websites", "get_website", "check_site_name", "account_status"]
     for tool in tools.tools:
         assert "ctx" not in json.dumps(tool.input_schema)
 
@@ -151,7 +151,7 @@ def test_allowed_hosts_accepts_configured_host():
 
     tools, _, _ = call({}, app=app, host="mcp.example.com")
 
-    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "update_website", "delete_website", "list_websites", "get_website", "check_site_name", "account_status"]
 
 
 def test_http_mode_refuses_to_start_with_a_shared_key(monkeypatch, capsys):
@@ -185,7 +185,7 @@ def test_http_mode_starts_uvicorn_with_allowed_hosts(monkeypatch):
 
     assert started["host"] == "0.0.0.0" and started["port"] == 9999
     tools, _, _ = call({}, app=started["app"], host="mcp.example.com")
-    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "update_website", "delete_website", "list_websites", "get_website", "check_site_name", "account_status"]
 
 
 def _plain(method: str, path: str = "/mcp", app=None):

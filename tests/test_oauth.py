@@ -439,7 +439,7 @@ def test_full_flow_publishes_with_the_accounts_key(config, clock, mocks):
     tokens, tools, result = run(config, clock, mocks, scenario)
     assert tokens["token_type"] == "Bearer" and tokens["expires_in"] == 3600 and tokens["scope"] == "publish"
     assert tokens["access_token"].startswith("apm_at_") and tokens["refresh_token"].startswith("apm_rt_")
-    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "update_website", "delete_website", "list_websites", "get_website", "check_site_name", "account_status"]
     assert not result.is_error and "https://coffee.sites.test/" in text_of(result)
     assert mocks.publish.calls.last.request.headers["Authorization"] == f"Bearer {ACCOUNT_KEY}"
     # The internal endpoint got the verified email and the internal secret.
@@ -877,7 +877,7 @@ def test_raw_agentack_keys_still_work(config, clock, mocks):
         return await h.mcp(RAW_KEY)
 
     tools, result = run(config, clock, mocks, scenario)
-    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "account_status"]
+    assert [t.name for t in tools.tools] == ["create_website", "rename_website", "update_website", "delete_website", "list_websites", "get_website", "check_site_name", "account_status"]
     assert not result.is_error
     assert mocks.publish.calls.last.request.headers["Authorization"] == f"Bearer {RAW_KEY}"
     assert RAW_KEY not in result.model_dump_json()

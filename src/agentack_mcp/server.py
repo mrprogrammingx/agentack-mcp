@@ -1,6 +1,5 @@
-"""MCP server with three tools: `create_website` publishes through AgenTack,
-`rename_website` changes a site's name (and address), and
-`account_status` shows the key's limits and usage.
+"""MCP server for the AgenTack API: `create_website`, `update_website`, `rename_website`,
+`delete_website`, `list_websites`, `get_website`, `check_site_name` and `account_status`.
 
 stdio (default): one local user; the key comes from AGENTACK_API_KEY.
 --http: a hosted server at /mcp. Each caller sends their own AgenTack key as a Bearer
@@ -114,6 +113,94 @@ seconds before trying again).
 """
 
 OLD_ADDRESS_REDIRECT_DAYS = 90
+NAME_HOLD_DAYS = 90
+
+SITE_FIELD = "The site's id, its current name, or its current URL."
+
+UPDATE_WEBSITE_DESCRIPTION = """\
+Replace every file of one of this key's AgenTack sites with a new version. The address
+stays the same and the version number goes up by one.
+
+`site` is the site's id, its current name, or its current URL. `files` has exactly the
+same shape as in `create_website`: each file has a `path`, its `content`, and an
+`encoding` ("utf8" or "base64").
+
+This replaces the whole site. Send every file of the new version, not just the changed
+ones: any file you leave out is removed from the site. `get_website` lists a site's file
+paths and sizes but can't return their contents, so to edit a site you need the full
+files you published (or still have), or you must rebuild them.
+
+The same limits and sandbox rules as `create_website` apply (index.html at the root, the
+allowed file types, files and sizes). Updates count toward the key's update limit, which
+depends on its plan: free keys (trial and kept) have a small number of updates, standard
+keys have no update limit. Call `account_status` to see this key's limits and how many updates it has used.
+
+On an error the tool returns the API's error code and message, such as
+`index_missing: index.html is required at the root`. Other codes include path_invalid,
+payload_too_large, validation_error, trial_limit (the key's update limit or file rules;
+call `account_status`), site_not_found and unauthorized. Fix the files and call the tool
+again.
+"""
+
+DELETE_WEBSITE_DESCRIPTION = f"""\
+Delete one of this key's AgenTack sites. This can't be undone: every file is removed and
+the site stops being served at once.
+
+`site` is the site's id, its current name, or its current URL.
+
+The site no longer counts toward the key's site limit, so the key can publish another.
+Its address is freed for this key: the same key can use the name again. Other keys can't
+take the name for {NAME_HOLD_DAYS} days, so nobody else can put a site at an address
+people still have. Old addresses from earlier renames stop redirecting.
+
+Ask the user before deleting a site unless they clearly asked for it.
+
+On an error the tool returns the API's error code and message, such as
+`site_not_found: none of this key's sites has that id, name or URL`. Other codes include
+unauthorized and key_expired.
+"""
+
+LIST_WEBSITES_DESCRIPTION = """\
+List this key's AgenTack sites: for each one its name, URL, version and when it was
+last updated, one site per line. Takes no arguments.
+
+Use it to find a site before `get_website`, `update_website`, `rename_website` or
+`delete_website`, or to tell the user what they have published. A key has at most 10
+sites (fewer on free trial keys; `account_status` shows this key's limit).
+
+On an error the tool returns the API's error code and message, such as
+`unauthorized: invalid API key`.
+"""
+
+GET_WEBSITE_DESCRIPTION = """\
+Show one of this key's AgenTack sites: its id, name, URL, version, when it was created
+and last updated, and its files as paths with sizes in bytes.
+
+`site` is the site's id, its current name, or its current URL.
+
+The API returns file paths and sizes only, never file contents. To edit a site with
+`update_website` you need the full files you published (or still have), or you must
+rebuild them, because an update replaces every file.
+
+On an error the tool returns the API's error code and message, such as
+`site_not_found: none of this key's sites has that id, name or URL`. Other codes include
+unauthorized and key_expired.
+"""
+
+CHECK_SITE_NAME_DESCRIPTION = f"""\
+Check whether this key could give a site a name now, before calling `create_website` with
+`name` or `rename_website`. Returns whether the name is available and, if it isn't, an
+available suggestion (the name with -2 to -9 added, else a random readable name).
+
+`name` is the name to check: {NAME_RULES}. Uppercase letters are lowercased.
+A name is unavailable when another site has it, it is reserved, or it was given up in the
+last {NAME_HOLD_DAYS} days. At most 30 checks a minute per key.
+
+On an error the tool returns the API's error code and message, such as
+`name_invalid: The name must be 3 to 30 characters`. Other codes include name_not_allowed
+(free trial keys can't choose names), unauthorized, and rate_limited (with a Retry-After
+header: wait that many seconds before trying again).
+"""
 
 ACCOUNT_STATUS_DESCRIPTION = """\
 Show this AgenTack key's kind (trial, kept or standard), how many sites and updates it
@@ -135,6 +222,15 @@ RENAME_WEBSITE_ANNOTATIONS = ToolAnnotations(
     title="Rename website", read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
 )
 ACCOUNT_STATUS_ANNOTATIONS = ToolAnnotations(title="Account status", read_only_hint=True, open_world_hint=False)
+UPDATE_WEBSITE_ANNOTATIONS = ToolAnnotations(
+    title="Update website", read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
+)
+DELETE_WEBSITE_ANNOTATIONS = ToolAnnotations(
+    title="Delete website", read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
+)
+LIST_WEBSITES_ANNOTATIONS = ToolAnnotations(title="List websites", read_only_hint=True, open_world_hint=False)
+GET_WEBSITE_ANNOTATIONS = ToolAnnotations(title="Get website", read_only_hint=True, open_world_hint=False)
+CHECK_SITE_NAME_ANNOTATIONS = ToolAnnotations(title="Check site name", read_only_hint=True, open_world_hint=False)
 
 
 class SiteFile(BaseModel):
@@ -181,6 +277,17 @@ def _find_site(sites: list[dict[str, Any]], wanted: str) -> dict[str, Any] | Non
         if url and url == bare:
             return site
     return None
+
+
+def _site_not_found(wanted: str) -> str:
+    return f"site_not_found: none of this key's sites has the id, name or URL {wanted.strip()!r}."
+
+
+def _site_line(site: Mapping[str, Any]) -> str:
+    return (
+        f"{site.get('slug', '?')}: {site.get('url', '?')} "
+        f"(version {site.get('version', '?')}, updated {site.get('updated_at', '?')})"
+    )
 
 
 # HTTP mode: the MCP request body carries the whole site, so allow a little more than the
@@ -256,6 +363,16 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             key = bearer
         return (lambda: AgenTackClient.from_env_with_key(key)), key, token, None
 
+    async def resolve(client: AgenTackClient, wanted: str) -> dict[str, Any] | None:
+        """The key's site whose id, name or URL is `wanted` (the API only takes ids)."""
+        return _find_site(await client.list_sites(), wanted)
+
+    def api_error(exc: AgenTackError, wanted: str, key: str | None, token: str | None) -> CallToolResult:
+        # The API's 404 for a site is "not_found"; the tools call it site_not_found.
+        if isinstance(exc, AgenTackAPIError) and exc.code == "not_found":
+            return _result(_site_not_found(wanted), is_error=True, key=key, token=token)
+        return _result(str(exc), is_error=True, key=key, token=token)
+
     @server.tool(title="Create website", description=CREATE_WEBSITE_DESCRIPTION, annotations=CREATE_WEBSITE_ANNOTATIONS)
     async def create_website(
         files: list[SiteFile], ctx: Context, name: Annotated[str, Field(description=NAME_FIELD)] = ""
@@ -284,7 +401,7 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
     @server.tool(title="Rename website", description=RENAME_WEBSITE_DESCRIPTION, annotations=RENAME_WEBSITE_ANNOTATIONS)
     async def rename_website(
         ctx: Context,
-        site: Annotated[str, Field(description="The site's id, its current name, or its current URL.")],
+        site: Annotated[str, Field(description=SITE_FIELD)],
         new_name: Annotated[str, Field(description="The new name: 3-30 lowercase letters, digits and hyphens.")],
     ) -> CallToolResult:
         make_client, key, token, error = await caller(ctx)
@@ -295,14 +412,9 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             return _result("site and new_name are both required.", is_error=True, key=key, token=token)
         try:
             client = make_client()
-            found = _find_site(await client.list_sites(), site)
+            found = await resolve(client, site)
             if found is None:
-                return _result(
-                    f"site_not_found: none of this key's sites has the id, name or URL {site.strip()!r}.",
-                    is_error=True,
-                    key=key,
-                    token=token,
-                )
+                return _result(_site_not_found(site), is_error=True, key=key, token=token)
             renamed = await client.rename_site(str(found["id"]), new_name)
         except AgenTackError as exc:
             text = await _api_error_text(client, exc, new_name) if isinstance(exc, AgenTackAPIError) else str(exc)
@@ -322,6 +434,123 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             key=key,
             token=token,
         )
+
+    @server.tool(title="Update website", description=UPDATE_WEBSITE_DESCRIPTION, annotations=UPDATE_WEBSITE_ANNOTATIONS)
+    async def update_website(
+        ctx: Context, site: Annotated[str, Field(description=SITE_FIELD)], files: list[SiteFile]
+    ) -> CallToolResult:
+        make_client, key, token, error = await caller(ctx)
+        if error is not None or make_client is None:
+            return error  # type: ignore[return-value]
+        if not (site or "").strip():
+            return _result("site is required.", is_error=True, key=key, token=token)
+        if not files:
+            return _result(
+                "files must be a non-empty list with every file of the site, including index.html.",
+                is_error=True, key=key, token=token,
+            )
+        try:
+            client = make_client()
+            found = await resolve(client, site)
+            if found is None:
+                return _result(_site_not_found(site), is_error=True, key=key, token=token)
+            updated = await client.replace_site(str(found["id"]), [f.model_dump() for f in files])
+        except AgenTackError as exc:
+            return api_error(exc, site, key, token)
+        return _result(
+            f"Updated: {updated.url}\n"
+            f"id: {updated.id}\n"
+            f"name: {updated.slug}\n"
+            f"version: {updated.version}",
+            key=key,
+            token=token,
+        )
+
+    @server.tool(title="Delete website", description=DELETE_WEBSITE_DESCRIPTION, annotations=DELETE_WEBSITE_ANNOTATIONS)
+    async def delete_website(ctx: Context, site: Annotated[str, Field(description=SITE_FIELD)]) -> CallToolResult:
+        make_client, key, token, error = await caller(ctx)
+        if error is not None or make_client is None:
+            return error  # type: ignore[return-value]
+        if not (site or "").strip():
+            return _result("site is required.", is_error=True, key=key, token=token)
+        try:
+            client = make_client()
+            found = await resolve(client, site)
+            if found is None:
+                return _result(_site_not_found(site), is_error=True, key=key, token=token)
+            await client.delete_site(str(found["id"]))
+        except AgenTackError as exc:
+            return api_error(exc, site, key, token)
+        return _result(
+            f"Deleted: {found.get('url', '')} (id {found['id']}, name {found.get('slug', '')}). "
+            "This can't be undone. The site no longer counts toward this key's site limit.",
+            key=key,
+            token=token,
+        )
+
+    @server.tool(title="List websites", description=LIST_WEBSITES_DESCRIPTION, annotations=LIST_WEBSITES_ANNOTATIONS)
+    async def list_websites(ctx: Context) -> CallToolResult:
+        make_client, key, token, error = await caller(ctx)
+        if error is not None or make_client is None:
+            return error  # type: ignore[return-value]
+        try:
+            sites = await make_client().list_sites()
+        except AgenTackError as exc:
+            return _result(str(exc), is_error=True, key=key, token=token)
+        if not sites:
+            return _result("This key has no sites yet. Publish one with create_website.", key=key, token=token)
+        count = f"{len(sites)} site" + ("" if len(sites) == 1 else "s")
+        return _result(f"{count}:\n" + "\n".join(_site_line(site) for site in sites), key=key, token=token)
+
+    @server.tool(title="Get website", description=GET_WEBSITE_DESCRIPTION, annotations=GET_WEBSITE_ANNOTATIONS)
+    async def get_website(ctx: Context, site: Annotated[str, Field(description=SITE_FIELD)]) -> CallToolResult:
+        make_client, key, token, error = await caller(ctx)
+        if error is not None or make_client is None:
+            return error  # type: ignore[return-value]
+        if not (site or "").strip():
+            return _result("site is required.", is_error=True, key=key, token=token)
+        try:
+            client = make_client()
+            found = await resolve(client, site)
+            if found is None:
+                return _result(_site_not_found(site), is_error=True, key=key, token=token)
+            info = await client.get_site(str(found["id"]))
+        except AgenTackError as exc:
+            return api_error(exc, site, key, token)
+        files = [f for f in info.get("files") or [] if isinstance(f, dict)]
+        lines = [
+            f"name: {info.get('slug', '?')}",
+            f"url: {info.get('url', '?')}",
+            f"id: {info.get('id', '?')}",
+            f"version: {info.get('version', '?')}",
+            f"created: {info.get('created_at', '?')}",
+            f"updated: {info.get('updated_at', '?')}",
+            f"files ({len(files)}, paths and sizes only; the API never returns contents):",
+            *(f"- {f.get('path', '?')} ({f.get('size', '?')} bytes)" for f in sorted(files, key=lambda f: str(f.get("path")))),
+        ]
+        return _result("\n".join(lines), key=key, token=token)
+
+    @server.tool(title="Check site name", description=CHECK_SITE_NAME_DESCRIPTION, annotations=CHECK_SITE_NAME_ANNOTATIONS)
+    async def check_site_name(
+        ctx: Context, name: Annotated[str, Field(description="The name to check: 3-30 lowercase letters, digits and hyphens.")]
+    ) -> CallToolResult:
+        make_client, key, token, error = await caller(ctx)
+        if error is not None or make_client is None:
+            return error  # type: ignore[return-value]
+        if not (name or "").strip():
+            return _result("name is required.", is_error=True, key=key, token=token)
+        try:
+            check = await make_client().check_name(name.strip())
+        except AgenTackError as exc:
+            return _result(str(exc), is_error=True, key=key, token=token)
+        checked = check.get("name", name.strip())
+        if check.get("available"):
+            return _result(f'"{checked}" is available.', key=key, token=token)
+        suggestion = check.get("suggestion")
+        text = f'"{checked}" is not available.'
+        if isinstance(suggestion, str) and suggestion:
+            text += f' "{suggestion}" is available.'
+        return _result(text, key=key, token=token)
 
     @server.tool(title="Account status", description=ACCOUNT_STATUS_DESCRIPTION, annotations=ACCOUNT_STATUS_ANNOTATIONS)
     async def account_status(ctx: Context) -> CallToolResult:
