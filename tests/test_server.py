@@ -511,3 +511,35 @@ def test_rename_website_list_error_is_passed_through(env):
 
     assert result.is_error and text == "key_expired: this trial key has expired"
     assert not route.called
+
+
+def test_every_tool_has_a_title_and_annotations():
+    async def run():
+        async with Client(mcp) as client:
+            return await client.list_tools()
+
+    tools = {t.name: t for t in asyncio.run(run()).tools}
+    expected = {
+        "account_status": ("Account status", {"read_only_hint": True, "open_world_hint": False}),
+        "create_website": (
+            "Create website",
+            {"read_only_hint": False, "destructive_hint": False, "idempotent_hint": False, "open_world_hint": True},
+        ),
+        "rename_website": (
+            "Rename website",
+            {"read_only_hint": False, "destructive_hint": True, "idempotent_hint": True, "open_world_hint": True},
+        ),
+    }
+    assert set(tools) == set(expected)
+    for name, (title, hints) in expected.items():
+        tool = tools[name]
+        assert tool.title == title
+        assert tool.annotations is not None
+        assert tool.annotations.title == title
+        for hint, value in hints.items():
+            assert getattr(tool.annotations, hint) is value, (name, hint)
+    # And on the wire, in the camelCase names tools/list uses.
+    wire = tools["rename_website"].model_dump(by_alias=True, exclude_none=True)
+    assert wire["annotations"] == {
+        "title": "Rename website", "readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True,
+    }
