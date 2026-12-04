@@ -165,7 +165,14 @@ path (`which uvx`) as `command`.
 
 ### Gemini CLI
 
-In `~/.gemini/settings.json` (or `.gemini/settings.json` in a project):
+Fastest: install the hosted server as a Gemini CLI extension, then sign in with your
+email when Gemini opens the browser (or run `/mcp auth agentack`):
+
+```bash
+gemini extensions install https://github.com/mrprogrammingx/agentack-mcp
+```
+
+To run it locally instead, in `~/.gemini/settings.json` (or `.gemini/settings.json` in a project):
 
 ```json
 {
