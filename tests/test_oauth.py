@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import hashlib
 import json
 import logging
@@ -284,6 +285,53 @@ def test_metadata_documents(config, clock, mocks):
     for doc in (prm, root):
         assert doc["resource"] == f"{PUBLIC}/mcp"
         assert doc["authorization_servers"] == [PUBLIC]
+
+
+def test_metadata_for_the_public_host(config, clock, mocks):
+    """The exact documents directories read, with the production address."""
+    config = dataclasses.replace(config, public_url="https://mcp.agentack.app")
+
+    async def scenario(h: Harness):
+        prm = [await h.http.get(p) for p in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp")]
+        asm = await h.http.get("/.well-known/oauth-authorization-server")
+        init = await h.http.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize",
+                  "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}},
+            headers={"Accept": "application/json, text/event-stream"},
+        )
+        return prm, asm, init
+
+    prm, asm, init = run(config, clock, mocks, scenario)
+    for r in prm:
+        assert r.status_code == 200
+        doc = r.json()
+        assert doc["resource"] == "https://mcp.agentack.app/mcp"
+        assert doc["authorization_servers"] == ["https://mcp.agentack.app"]
+        assert doc["bearer_methods_supported"] == ["header"]
+    assert prm[0].json() == prm[1].json()
+    meta = asm.json()
+    assert meta["registration_endpoint"] == "https://mcp.agentack.app/register"
+    assert meta["code_challenge_methods_supported"] == ["S256"]
+    assert "refresh_token" in meta["grant_types_supported"]
+    assert meta["token_endpoint_auth_methods_supported"] == ["client_secret_post", "client_secret_basic", "none"]
+    assert init.status_code == 401
+    assert (
+        'resource_metadata="https://mcp.agentack.app/.well-known/oauth-protected-resource/mcp"'
+        in init.headers["www-authenticate"]
+    )
+    assert init.headers["www-authenticate"].startswith("Bearer ")
+
+
+def test_a_public_client_still_needs_its_pkce_verifier(config, clock, mocks):
+    async def scenario(h: Harness):
+        await h.register(token_endpoint_auth_method="none")
+        code, _ = await h.sign_in()
+        return await h.token(grant_type="authorization_code", code=code, redirect_uri=REDIRECT, code_verifier=pkce()[0])
+
+    r = run(config, clock, mocks, scenario)
+    assert r.status_code == 400
+    assert r.json()["error"] == "invalid_grant"
 
 
 # Dynamic client registration

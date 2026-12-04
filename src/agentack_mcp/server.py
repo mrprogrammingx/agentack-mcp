@@ -21,12 +21,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Annotated, Any
 
-from mcp.server.auth.handlers.metadata import ProtectedResourceMetadataHandler
-from mcp.server.auth.routes import cors_middleware
+from mcp.server.auth.handlers.metadata import MetadataHandler, ProtectedResourceMetadataHandler
+from mcp.server.auth.routes import build_metadata, cors_middleware
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.transport_security import TransportSecurityMiddleware, TransportSecuritySettings
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import BaseModel, Field
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -122,6 +122,17 @@ whether the files fit the key's rules, and after a trial_limit or site_limit_rea
 error, instead of guessing. Pass the summary's last step on to the user as written.
 """
 
+# Hints for clients and directories. create_website publishes a public site (open world);
+# rename_website is destructive because the old address stops working (after the redirect
+# window) and idempotent because renaming to the same name again changes nothing.
+CREATE_WEBSITE_ANNOTATIONS = ToolAnnotations(
+    title="Create website", read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=True
+)
+RENAME_WEBSITE_ANNOTATIONS = ToolAnnotations(
+    title="Rename website", read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
+)
+ACCOUNT_STATUS_ANNOTATIONS = ToolAnnotations(title="Account status", read_only_hint=True, open_world_hint=False)
+
 
 class SiteFile(BaseModel):
     path: str = Field(description='Relative path in the site, e.g. "index.html" or "img/logo.png".')
@@ -201,6 +212,10 @@ def _result(text: str, *, is_error: bool = False, key: str | None = None, token:
     return CallToolResult(content=[TextContent(type="text", text=_redact(text, key, token))], is_error=is_error)
 
 
+CLIENT_REGISTRATION = ClientRegistrationOptions(enabled=True, default_scopes=[SCOPE])
+REVOCATION = RevocationOptions(enabled=True)
+
+
 def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
     """The MCP server. With a provider, it is also an OAuth authorization server (the SDK's
     built-in auth) and /mcp requires a Bearer: an OAuth access token or a raw AgenTack key."""
@@ -211,8 +226,8 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             issuer_url=provider.config.public_url,  # type: ignore[arg-type]
             resource_server_url=provider.config.resource_url,  # type: ignore[arg-type]
             validate_token_resource=True,
-            client_registration_options=ClientRegistrationOptions(enabled=True, default_scopes=[SCOPE]),
-            revocation_options=RevocationOptions(enabled=True),
+            client_registration_options=CLIENT_REGISTRATION,
+            revocation_options=REVOCATION,
         )
     server = MCPServer(name="agentack", auth=auth, auth_server_provider=provider)
 
@@ -238,7 +253,7 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             key = bearer
         return (lambda: AgenTackClient.from_env_with_key(key)), key, token, None
 
-    @server.tool(description=CREATE_WEBSITE_DESCRIPTION)
+    @server.tool(title="Create website", description=CREATE_WEBSITE_DESCRIPTION, annotations=CREATE_WEBSITE_ANNOTATIONS)
     async def create_website(
         files: list[SiteFile], ctx: Context, name: Annotated[str, Field(description=NAME_FIELD)] = ""
     ) -> CallToolResult:
@@ -263,7 +278,7 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             token=token,
         )
 
-    @server.tool(description=RENAME_WEBSITE_DESCRIPTION)
+    @server.tool(title="Rename website", description=RENAME_WEBSITE_DESCRIPTION, annotations=RENAME_WEBSITE_ANNOTATIONS)
     async def rename_website(
         ctx: Context,
         site: Annotated[str, Field(description="The site's id, its current name, or its current URL.")],
@@ -305,7 +320,7 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             token=token,
         )
 
-    @server.tool(description=ACCOUNT_STATUS_DESCRIPTION)
+    @server.tool(title="Account status", description=ACCOUNT_STATUS_DESCRIPTION, annotations=ACCOUNT_STATUS_ANNOTATIONS)
     async def account_status(ctx: Context) -> CallToolResult:
         make_client, key, token, error = await caller(ctx)
         if error is not None or make_client is None:
@@ -418,6 +433,51 @@ def _transport_security(allowed_hosts: list[str] | None, bind_host: str) -> Tran
     return TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 
+PROTECTED_RESOURCE_PATHS = ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp")
+AUTHORIZATION_SERVER_PATH = "/.well-known/oauth-authorization-server"
+
+
+def _replace_discovery_routes(app: Starlette, provider: AgenTackOAuthProvider) -> None:
+    """Serve the discovery documents ourselves, in place of the SDK's routes.
+
+    Protected resource (RFC 9728): the same document at /.well-known/oauth-protected-resource/mcp
+    (where RFC 9728 puts it for /mcp, and where the 401's resource_metadata points) and at the
+    root path, which some clients and directories read.
+
+    Authorization server (RFC 8414): the SDK's document plus "none" in
+    token_endpoint_auth_methods_supported. The SDK already registers and serves public
+    clients without a secret; they are safe because every code needs its S256 PKCE verifier
+    and refresh tokens rotate with reuse detection. Advertising it lets directory and
+    desktop clients register as public PKCE clients.
+    """
+    resource = ProtectedResourceMetadata.model_validate(
+        {
+            "resource": provider.config.resource_url,
+            "authorization_servers": [provider.config.public_url],
+            "scopes_supported": [SCOPE],
+            "bearer_methods_supported": ["header"],
+            "resource_name": "AgenTack",
+        }
+    )
+    resource_endpoint = cors_middleware(ProtectedResourceMetadataHandler(resource).handle, ["GET", "OPTIONS"])
+    server_metadata = build_metadata(
+        provider.config.public_url,  # type: ignore[arg-type]
+        None,
+        CLIENT_REGISTRATION,
+        REVOCATION,
+    )
+    methods = list(server_metadata.token_endpoint_auth_methods_supported or [])
+    if "none" not in methods:
+        methods.append("none")
+    server_metadata.token_endpoint_auth_methods_supported = methods
+    server_endpoint = cors_middleware(MetadataHandler(server_metadata).handle, ["GET", "OPTIONS"])
+    replaced = {*PROTECTED_RESOURCE_PATHS, AUTHORIZATION_SERVER_PATH}
+    app.router.routes[:] = [r for r in app.router.routes if not (isinstance(r, Route) and r.path in replaced)]
+    for path in PROTECTED_RESOURCE_PATHS:
+        app.router.routes.insert(0, Route(path, endpoint=resource_endpoint, methods=["GET", "OPTIONS"]))
+    app.router.routes.insert(0, Route(AUTHORIZATION_SERVER_PATH, endpoint=server_endpoint, methods=["GET", "OPTIONS"]))
+
+
 def http_app(
     allowed_hosts: list[str] | None = None,
     bind_host: str = "127.0.0.1",
@@ -446,23 +506,7 @@ def http_app(
     )
     if provider is not None and signin is not None:
         app.router.routes.extend(signin.routes())
-        # RFC 9728 puts the document for /mcp at /.well-known/oauth-protected-resource/mcp
-        # (the SDK serves that); some clients look at the root path, so serve it there too.
-        metadata = ProtectedResourceMetadata.model_validate(
-            {
-                "resource": provider.config.resource_url,
-                "authorization_servers": [provider.config.public_url],
-                "scopes_supported": [SCOPE],
-                "resource_name": "AgenTack",
-            }
-        )
-        app.router.routes.append(
-            Route(
-                "/.well-known/oauth-protected-resource",
-                endpoint=cors_middleware(ProtectedResourceMetadataHandler(metadata).handle, ["GET", "OPTIONS"]),
-                methods=["GET", "OPTIONS"],
-            )
-        )
+        _replace_discovery_routes(app, provider)
         app.add_middleware(_RegistrationLimit, provider=provider)
     app.add_middleware(_NoGetStream, security=TransportSecurityMiddleware(security))
     return app
