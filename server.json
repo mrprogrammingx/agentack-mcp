@@ -1,0 +1,17 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.mrprogrammingx/agentack-mcp",
+  "description": "MCP server for Agentack: publish and rename sites, check accounts, and retrieve live URLs.",
+  "repository": {
+    "url": "https://github.com/mrprogrammingx/agentack-mcp",
+    "source": "github",
+    "id": "1475407320"
+  },
+  "version": "1.0.1",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.agentack.app/mcp"
+    }
+  ]
+}

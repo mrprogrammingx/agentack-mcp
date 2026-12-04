@@ -1,7 +1,8 @@
 """SQLite storage for OAuth and sign-in state (MCP_DB_PATH, a Docker volume in production).
 
 Nothing secret is stored in a usable form:
-- codes, access and refresh tokens, magic links and pending-authorization handles: SHA-256;
+- codes, access and refresh tokens, magic links, pending-authorization handles and pending
+  sign-in ids: SHA-256;
 - AgenTack keys, registered clients and a pending link's email: AES-GCM (crypto.py);
 - accounts are keyed by an HMAC of the email; client IPs (rate limits) by an HMAC too.
 
@@ -36,6 +37,17 @@ CREATE TABLE IF NOT EXISTS magic_links (
     browser_hash  TEXT NOT NULL,
     expires_at    INTEGER NOT NULL,
     used_at       INTEGER
+);
+CREATE TABLE IF NOT EXISTS login_attempts (
+    attempt_hash  TEXT PRIMARY KEY,
+    token_hash    TEXT NOT NULL UNIQUE,
+    pending_hash  TEXT NOT NULL,
+    browser_hash  TEXT NOT NULL,
+    expires_at    INTEGER NOT NULL,
+    last_poll_at  INTEGER,
+    confirmed_at  INTEGER,
+    account_id    INTEGER,
+    claimed_at    INTEGER
 );
 CREATE TABLE IF NOT EXISTS accounts (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -137,6 +149,8 @@ class Store:
         with self.write() as conn:
             conn.execute("DELETE FROM pending_auth WHERE expires_at < ?", (now,))
             conn.execute("DELETE FROM magic_links WHERE expires_at < ?", (now,))
+            # Kept one link lifetime longer: a sign-in confirmed near the end can still finish.
+            conn.execute("DELETE FROM login_attempts WHERE expires_at < ?", (now - 15 * 60,))
             conn.execute("DELETE FROM auth_codes WHERE expires_at < ?", (now,))
             conn.execute("DELETE FROM tokens WHERE expires_at < ?", (now,))
             conn.execute("DELETE FROM rate_events WHERE at < ?", (now - 86400,))
@@ -151,6 +165,7 @@ class Store:
             conn.execute("DELETE FROM magic_links WHERE email_hash = ?", (email_hash,))
             if row is None:
                 return False
+            conn.execute("DELETE FROM login_attempts WHERE account_id = ?", (row["id"],))
             conn.execute("DELETE FROM tokens WHERE account_id = ?", (row["id"],))
             conn.execute("DELETE FROM auth_codes WHERE account_id = ?", (row["id"],))
             conn.execute("DELETE FROM accounts WHERE id = ?", (row["id"],))
