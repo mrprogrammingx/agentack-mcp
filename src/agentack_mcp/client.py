@@ -142,6 +142,22 @@ class AgenTackClient:
         path = f"/v1/sites/{quote(site_id, safe='')}"
         return _site(await self._json_object("PATCH", path, 200, {"name": name}), f"PATCH {path}")
 
+    async def get_site(self, site_id: str) -> dict[str, Any]:
+        """GET /v1/sites/{id}: the site's id, slug, url, version, times and its files as
+        {"path", "size"} (no contents)."""
+        return await self._json_object("GET", f"/v1/sites/{quote(site_id, safe='')}", 200)
+
+    async def replace_site(self, site_id: str, files: list[dict[str, Any]]) -> Site:
+        """PUT /v1/sites/{id} with every file of the new version: the updated site."""
+        path = f"/v1/sites/{quote(site_id, safe='')}"
+        return _site(await self._json_object("PUT", path, 200, {"files": files}), f"PUT {path}")
+
+    async def delete_site(self, site_id: str) -> None:
+        """DELETE /v1/sites/{id}: 204 when the site is gone."""
+        response = await self._request("DELETE", f"/v1/sites/{quote(site_id, safe='')}")
+        if response.status_code != 204:
+            raise _api_error(response, self.api_url)
+
     async def get_account(self) -> dict[str, Any]:
         """GET /v1/account: the key's kind, usage and limits, as the API sends them."""
         return await self._json_object("GET", "/v1/account", 200)

@@ -9,21 +9,32 @@ static website through the [AgenTack](https://agentack.app) API
 AgenTack is the service: it stores and serves static sites behind an HTTP API
 (`POST /v1/sites`), and its dashboard is at [agentack.app](https://agentack.app). This
 repository is only a client for it. It gives an MCP client (Claude Code, Claude Desktop,
-Gemini CLI, ...) three tools: `create_website`, which sends the model's files to AgenTack
-and returns the public URL, `rename_website`, which changes a site's name (and so its
-address), and `account_status`, which shows the key's limits and usage.
+Gemini CLI, ...) tools for the whole site API: publish a site and get its public URL,
+update, rename, list, inspect and delete sites, check whether a name is free, and see the
+key's limits and usage.
 
 - Transports: **stdio** (default; runs on the user's machine with their key in the
   environment) and **Streamable HTTP** (`--http`; a hosted server where each caller sends
   their own key as an `Authorization: Bearer` header, or signs in with an email magic link
   over OAuth). See [Hosted mode](#hosted-mode-http).
-- Three tools:
+- Eight tools:
   - `create_website(files, name)`, where each file is `{path, content, encoding}` and
     `encoding` is `"utf8"` (default) or `"base64"`. `name` is optional (see
     [Site names](#site-names)): without one, AgenTack names the site after the page's
     `<title>`.
   - `rename_website(site, new_name)`: `site` is the site's id, its current name or its
     URL; returns the new URL. The old address redirects to the new one for 90 days.
+  - `update_website(site, files)`: replaces every file of the site (`PUT /v1/sites/{id}`),
+    with files in the same shape as `create_website`. Send every file: anything left out
+    is removed. Updates count toward the key's update limit (see `account_status`).
+  - `delete_website(site)`: deletes the site (`DELETE /v1/sites/{id}`). It can't be
+    undone; the name stays held from other keys for 90 days.
+  - `list_websites()`: each site's name, URL, version and last update (`GET /v1/sites`).
+  - `get_website(site)`: one site's details and its file paths and sizes
+    (`GET /v1/sites/{id}`). The API never returns file contents, so to edit a site the
+    model needs the files it published, or must rebuild them.
+  - `check_site_name(name)`: whether a name is available now, with a suggestion if not
+    (`GET /v1/names/{name}`).
   - `account_status()`, no arguments: the key's kind (`trial`, `kept` or `standard`),
     sites and updates used of its limits, upload limits and rules, and how to have trial
     limits lifted, all from AgenTack's `GET /v1/account`. Its description tells the model
@@ -418,7 +429,6 @@ name (`k3vq7m2xw4tpa5re`) and addresses on another deployment work the same way.
 
 ## Out of scope (for now)
 
-- Update, delete and list-sites tools (renaming is `rename_website`).
 - Sign-in with Google or a password, and a web dashboard login (sign-in is an email
   magic link only).
 - Instagram import.

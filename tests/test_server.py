@@ -42,7 +42,7 @@ def test_tool_is_listed_with_limits_and_sandbox_rules():
             return await client.list_tools()
 
     tools = asyncio.run(run()).tools
-    assert [t.name for t in tools] == ["create_website", "rename_website", "account_status"]
+    assert [t.name for t in tools] == ["create_website", "rename_website", "update_website", "delete_website", "list_websites", "get_website", "check_site_name", "account_status"]
     description = tools[0].description
     for needle in ("index.html", "100 files", "1 MiB", "5 MiB", "10 sites", "webp", "ES modules", "localStorage"):
         assert needle in description
@@ -529,6 +529,17 @@ def test_every_tool_has_a_title_and_annotations():
             "Rename website",
             {"read_only_hint": False, "destructive_hint": True, "idempotent_hint": True, "open_world_hint": True},
         ),
+        "update_website": (
+            "Update website",
+            {"read_only_hint": False, "destructive_hint": True, "idempotent_hint": True, "open_world_hint": True},
+        ),
+        "delete_website": (
+            "Delete website",
+            {"read_only_hint": False, "destructive_hint": True, "idempotent_hint": True, "open_world_hint": True},
+        ),
+        "list_websites": ("List websites", {"read_only_hint": True, "open_world_hint": False}),
+        "get_website": ("Get website", {"read_only_hint": True, "open_world_hint": False}),
+        "check_site_name": ("Check site name", {"read_only_hint": True, "open_world_hint": False}),
     }
     assert set(tools) == set(expected)
     for name, (title, hints) in expected.items():
@@ -565,6 +576,153 @@ def test_no_description_has_angle_brackets():
 
     for tool in asyncio.run(run()).tools:
         texts = [tool.description or "", *descriptions(tool.input_schema)]
-        assert len(texts) > 1 or tool.name == "account_status"
+        assert len(texts) > 1 or tool.name in ("account_status", "list_websites")
         for text in texts:
             assert "<" not in text and ">" not in text, (tool.name, text)
+
+
+# The site tools: list, get, update, delete, check a name
+
+MY_SITES = [
+    {"id": "s_1", "slug": "coffee", "url": "https://coffee.agentack.site/", "version": 2,
+     "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-03T09:30:00Z"},
+    {"id": "s_2", "slug": "tea", "url": "https://tea.agentack.site/", "version": 1,
+     "created_at": "2026-12-02T10:00:00Z", "updated_at": "2026-12-02T10:00:00Z"},
+]
+
+
+def list_route(respx_mock):
+    return respx_mock.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": MY_SITES}))
+
+
+def test_list_websites_is_short_and_uses_get_sites(env, respx_mock):
+    route = list_route(respx_mock)
+    result, text = call({}, tool="list_websites")
+    assert not result.is_error
+    assert route.call_count == 1 and route.calls.last.request.method == "GET"
+    assert route.calls.last.request.headers["Authorization"] == f"Bearer {API_KEY}"
+    assert text.splitlines() == [
+        "2 sites:",
+        "coffee: https://coffee.agentack.site/ (version 2, updated 2026-12-03T09:30:00Z)",
+        "tea: https://tea.agentack.site/ (version 1, updated 2026-12-02T10:00:00Z)",
+    ]
+    assert "s_1" not in text and "created" not in text
+
+
+def test_list_websites_when_there_are_none(env, respx_mock):
+    respx_mock.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": []}))
+    result, text = call({}, tool="list_websites")
+    assert not result.is_error and "no sites" in text
+
+
+@pytest.mark.parametrize("site", ["s_1", "coffee", "https://coffee.agentack.site/"])
+def test_get_website_uses_get_site_by_id(env, site, respx_mock):
+    list_route(respx_mock)
+    route = respx_mock.get(f"{API_URL}/v1/sites/s_1").mock(
+        return_value=httpx.Response(200, json={**MY_SITES[0], "status": "live", "files": [
+            {"path": "index.html", "size": 120}, {"path": "css/style.css", "size": 40}]})
+    )
+    result, text = call({"site": site}, tool="get_website")
+    assert not result.is_error, text
+    assert route.call_count == 1 and route.calls.last.request.method == "GET"
+    for needle in ("name: coffee", "url: https://coffee.agentack.site/", "version: 2", "- index.html (120 bytes)",
+                   "- css/style.css (40 bytes)", "never returns contents"):
+        assert needle in text
+
+
+def test_update_website_puts_every_file_to_the_sites_id(env, respx_mock):
+    list_route(respx_mock)
+    route = respx_mock.put(f"{API_URL}/v1/sites/s_1").mock(
+        return_value=httpx.Response(200, json={"id": "s_1", "slug": "coffee", "url": "https://coffee.agentack.site/", "version": 3})
+    )
+    files = FILES + [{"path": "css/style.css", "content": "body{}", "encoding": "utf8"}]
+    result, text = call({"site": "coffee", "files": files}, tool="update_website")
+    assert not result.is_error, text
+    assert route.call_count == 1 and route.calls.last.request.method == "PUT"
+    assert json.loads(route.calls.last.request.content) == {"files": files}
+    assert text.splitlines()[0] == "Updated: https://coffee.agentack.site/" and "version: 3" in text
+    assert_no_key(result, text)
+
+
+def test_update_website_without_index_html_passes_the_api_error_through(env, respx_mock):
+    list_route(respx_mock)
+    respx_mock.put(f"{API_URL}/v1/sites/s_1").mock(
+        return_value=httpx.Response(422, json={"error": {"code": "index_missing", "message": "index.html is required at the root"}})
+    )
+    result, text = call({"site": "s_1", "files": [{"path": "about.html", "content": "x"}]}, tool="update_website")
+    assert result.is_error
+    assert text == "index_missing: index.html is required at the root"
+
+
+def test_update_website_unknown_site(env, respx_mock):
+    list_route(respx_mock)
+    put = respx_mock.put(url__regex=rf"{API_URL}/v1/sites/.*")
+    result, text = call({"site": "nope", "files": FILES}, tool="update_website")
+    assert result.is_error and text.startswith("site_not_found:")
+    assert not put.called
+
+
+def test_delete_website_uses_delete_then_get_is_site_not_found(env, respx_mock):
+    sites = list(MY_SITES)
+    respx_mock.get(f"{API_URL}/v1/sites").mock(side_effect=lambda request: httpx.Response(200, json={"sites": sites}))
+
+    def delete(request):
+        sites.pop(0)
+        return httpx.Response(204)
+
+    route = respx_mock.delete(f"{API_URL}/v1/sites/s_1").mock(side_effect=delete)
+    get = respx_mock.get(f"{API_URL}/v1/sites/s_1").mock(
+        return_value=httpx.Response(404, json={"error": {"code": "not_found", "message": "Not Found"}})
+    )
+    result, text = call({"site": "https://coffee.agentack.site/"}, tool="delete_website")
+    assert not result.is_error, text
+    assert route.call_count == 1 and route.calls.last.request.method == "DELETE"
+    assert text.startswith("Deleted: https://coffee.agentack.site/") and "can't be undone" in text
+
+    result, text = call({"site": "coffee"}, tool="get_website")
+    assert result.is_error and text.startswith("site_not_found:")
+    assert not get.called
+
+
+def test_a_site_gone_between_list_and_call_is_site_not_found(env, respx_mock):
+    list_route(respx_mock)
+    respx_mock.delete(f"{API_URL}/v1/sites/s_2").mock(
+        return_value=httpx.Response(404, json={"error": {"code": "not_found", "message": "Not Found"}})
+    )
+    result, text = call({"site": "tea"}, tool="delete_website")
+    assert result.is_error and text.startswith("site_not_found:")
+
+
+def test_check_site_name_uses_get_names(env, respx_mock):
+    route = respx_mock.get(f"{API_URL}/v1/names/my-cafe").mock(
+        return_value=httpx.Response(200, json={"name": "my-cafe", "available": False, "suggestion": "my-cafe-2"})
+    )
+    result, text = call({"name": "my-cafe"}, tool="check_site_name")
+    assert not result.is_error
+    assert route.call_count == 1 and route.calls.last.request.method == "GET"
+    assert text == '"my-cafe" is not available. "my-cafe-2" is available.'
+
+    route.mock(return_value=httpx.Response(200, json={"name": "my-cafe", "available": True}))
+    assert call({"name": "my-cafe"}, tool="check_site_name")[1] == '"my-cafe" is available.'
+
+
+def test_check_site_name_errors_pass_through(env, respx_mock):
+    respx_mock.get(f"{API_URL}/v1/names/x").mock(
+        return_value=httpx.Response(422, json={"error": {"code": "name_invalid", "message": "The name must be 3 to 30 characters"}})
+    )
+    result, text = call({"name": "x"}, tool="check_site_name")
+    assert result.is_error and text == "name_invalid: The name must be 3 to 30 characters"
+
+
+def test_update_and_get_descriptions_say_contents_are_not_returned():
+    async def run():
+        async with Client(mcp) as client:
+            return await client.list_tools()
+
+    tools = {t.name: t for t in asyncio.run(run()).tools}
+    update = tools["update_website"].description
+    for needle in ("replaces the whole site", "Send every file", "removed", "can't return their contents", "account_status"):
+        assert needle in update
+    assert "never file contents" in tools["get_website"].description
+    assert tools["update_website"].input_schema["properties"]["files"] == tools["create_website"].input_schema["properties"]["files"]
+    assert "can't be undone" in tools["delete_website"].description
