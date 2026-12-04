@@ -1,6 +1,7 @@
 # agentack-mcp
 
 [![AgenTack MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp)
+[![agentack-mcp MCP server – tools and quality score on Glama](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp)
 
 A small [MCP](https://modelcontextprotocol.io) server that lets an AI assistant publish a
 static website through the [AgenTack](https://agentack.app) API
