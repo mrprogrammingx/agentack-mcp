@@ -68,8 +68,8 @@ files (the default) or "base64" for binary files such as images.
 
 `name` (optional) is the site's name, which is part of its address: {NAME_RULES}.
 Leave it out unless the user asked for a name: without one, AgenTack names the site after
-the page's <title> (or its first <h1>), adding -2 to -9 if that is taken, else a random
-readable name like calm-river-4821. So give index.html a short, meaningful <title>. Free
+the page's title tag (or its first h1 heading), adding -2 to -9 if that is taken, else a
+random readable name like calm-river-4821. So give index.html a short, meaningful title. Free
 trial keys always get a random name and can't choose one (name_not_allowed: call again
 without `name`). Give the user the URL the tool returns; never build an address from the
 name. To change the name later, use `rename_website`.
@@ -83,14 +83,16 @@ These are the standard limits. A key can have lower ones (free trial keys: fewer
 sites, files and file types, no scripts): call `account_status` to see this key's.
 
 Sandbox rules (sites are served in a sandbox with an opaque origin):
-- Only classic `<script src="...">` works. No ES modules (`type="module"`, `import`).
+- Only classic script tags with a src attribute work. No ES modules (`type="module"`,
+  `import`).
 - No fetch/XHR of the site's own files: inline any data in a JS file or the HTML.
 - No localStorage, sessionStorage or cookies.
 - No external network resources: no CDNs, web fonts, remote images or APIs.
   Ship everything as files in the site, or inline it.
 
-On an error the tool returns "<code>: <message>" from the API (for example
-index_missing, path_invalid, payload_too_large, validation_error). Fix the files and
+On an error the tool returns the API's error code and message, such as
+`index_missing: index.html is required at the root` (other codes include path_invalid,
+payload_too_large and validation_error). Fix the files and
 call the tool again. After a trial_limit or site_limit_reached error, call
 `account_status` instead of guessing what is allowed. Name errors: name_invalid (the
 message states the rules), name_unavailable (taken, reserved or recently released; the
@@ -104,7 +106,8 @@ Rename one of this key's AgenTack sites, which changes its address, and return t
 name: {NAME_RULES}. The old address redirects (301) to the new one for 90 days. A site
 can be renamed at most 5 times in 24 hours, and free trial keys can't rename.
 
-On an error the tool returns "<code>: <message>" from the API: name_invalid,
+On an error the tool returns the API's error code and message, such as
+`name_invalid: The name must be 3 to 30 characters`. The codes are name_invalid,
 name_unavailable (the error names an available suggestion), name_not_allowed (free trial
 key), site_not_found, unauthorized, or rate_limited (with Retry-After: wait that many
 seconds before trying again).
@@ -142,12 +145,12 @@ class SiteFile(BaseModel):
 
 NAME_FIELD = (
     "Optional site name, part of its address: 3-30 lowercase letters, digits and hyphens. "
-    "Without one, the site is named after the page's <title>."
+    "Without one, the site is named after the page's title tag."
 )
 
 
 async def _api_error_text(client: AgenTackClient, exc: AgenTackError, name: str | None) -> str:
-    """The API's "<code>: <message>", plus an available name after name_unavailable (from
+    """The API's "code: message", plus an available name after name_unavailable (from
     GET /v1/names/{name}). If that check fails, the original error stands alone."""
     text = str(exc)
     if not (isinstance(exc, AgenTackAPIError) and exc.code == "name_unavailable" and name):
@@ -184,7 +187,7 @@ def _find_site(sites: list[dict[str, Any]], wanted: str) -> dict[str, Any] | Non
 # API's own 5 MiB limit and let the API answer payload_too_large itself.
 MAX_HTTP_BODY_BYTES = 6 * 1024 * 1024
 UNAUTHORIZED_RAW = (
-    "unauthorized: send your AgenTack API key as an 'Authorization: Bearer <key>' header "
+    "unauthorized: send the header 'Authorization: Bearer' followed by a space and your AgenTack API key "
     "in your MCP client's configuration for this server."
 )
 UNAUTHORIZED_OAUTH = "unauthorized: your sign-in has expired. Disconnect AgenTack in your app and connect it again."

@@ -317,8 +317,8 @@ def test_create_website_name_is_optional_and_described():
 
     tool = {t.name: t for t in asyncio.run(run()).tools}["create_website"]
     assert tool.input_schema["required"] == ["files"]
-    assert "<title>" in tool.input_schema["properties"]["name"]["description"]
-    for needle in ("`name`", "3 to 30", "<title>", "random", "name_unavailable", "name_not_allowed", "rename_website"):
+    assert "title tag" in tool.input_schema["properties"]["name"]["description"]
+    for needle in ("`name`", "3 to 30", "title tag", "random", "name_unavailable", "name_not_allowed", "rename_website"):
         assert needle in tool.description
 
 
@@ -543,3 +543,28 @@ def test_every_tool_has_a_title_and_annotations():
     assert wire["annotations"] == {
         "title": "Rename website", "readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True,
     }
+
+
+def test_no_description_has_angle_brackets():
+    """Directories strip anything shaped like an HTML tag, so descriptions must not use any."""
+
+    async def run():
+        async with Client(mcp) as client:
+            return await client.list_tools()
+
+    def descriptions(schema):
+        if isinstance(schema, dict):
+            for key, value in schema.items():
+                if key == "description" and isinstance(value, str):
+                    yield value
+                else:
+                    yield from descriptions(value)
+        elif isinstance(schema, list):
+            for item in schema:
+                yield from descriptions(item)
+
+    for tool in asyncio.run(run()).tools:
+        texts = [tool.description or "", *descriptions(tool.input_schema)]
+        assert len(texts) > 1 or tool.name == "account_status"
+        for text in texts:
+            assert "<" not in text and ">" not in text, (tool.name, text)
