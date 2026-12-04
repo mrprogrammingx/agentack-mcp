@@ -39,8 +39,8 @@ address), and `account_status`, which shows the key's limits and usage.
 - The tool description tells the model the AgenTack limits and sandbox rules, so it
   writes a valid site on the first try.
 - No client-side validation beyond "files is a non-empty list": AgenTack is the single
-  source of truth. Its errors come back to the model as `<code>: <message>` tool errors
-  (for example `index_missing: ...`), so the model can fix the files and retry.
+  source of truth. Its errors come back to the model as tool errors made of the error code and
+  message (for example `index_missing: ...`), so the model can fix the files and retry.
 
 ## Quick start (hosted, nothing to install)
 
@@ -178,7 +178,7 @@ responses) and a health check at `/healthz`. It is meant to run next to AgenTack
 users can add it by URL instead of installing anything.
 
 - **Each caller's own key.** The tool reads the key from the request's
-  `Authorization: Bearer <AgenTack key>` header and forwards it to the API. The server
+  `Authorization: Bearer` header (followed by the caller's AgenTack key) and forwards it to the API. The server
   has no key of its own: it refuses to start in `--http` mode if `AGENTACK_API_KEY` is
   set, so nobody can ever publish with a shared key.
 - **Or OAuth sign-in** (optional, see [OAuth vs raw key](#oauth-vs-raw-key)): with the
@@ -290,7 +290,7 @@ The menus move from time to time; look for "custom connector" or "MCP server".
 - **The Gemini app**: where your plan lets you add a remote MCP server by URL, add the URL
   as above with OAuth sign-in.
 
-The app opens a sign-in page: "**<app>** will publish websites with your AgenTack
+The app opens a sign-in page: "**Your app** will publish websites with your AgenTack
 account", and an email field. You get an email "Sign in to AgenTack" with a link that
 works once, for 15 minutes, **in the same browser**. Open it, choose **Sign in**, and a
 "You're signed in" page shows your key's limits (for example "This key can publish up to
@@ -379,7 +379,7 @@ The old address https://coffee-corner.agentack.site/ redirects (301) to the new 
 
 ## Site names
 
-Every site lives at `https://<name>.agentack.site/`. The tools always show the `url`
+Every site lives at its name under agentack.site, for example `https://coffee.agentack.site/`. The tools always show the `url`
 AgenTack returns and never build an address from a name, so sites with an older 16-character
 name (`k3vq7m2xw4tpa5re`) and addresses on another deployment work the same way.
 
@@ -402,7 +402,7 @@ name (`k3vq7m2xw4tpa5re`) and addresses on another deployment work the same way.
 - `rename_website` finds the site among the key's sites (`GET /v1/sites`) by id, name or
   URL, then calls `PATCH /v1/sites/{id}`. The old address redirects (301) to the new one
   for 90 days. A site can be renamed 5 times in 24 hours; after that the error is
-  `rate_limited: ... (Retry-After: <seconds> seconds)`. The other errors are the three
+  `rate_limited: ... (Retry-After: 3600 seconds)`, with the number of seconds to wait. The other errors are the three
   name errors, `site_not_found` and `unauthorized`.
 
 ## AgenTack rules the tool description passes on
