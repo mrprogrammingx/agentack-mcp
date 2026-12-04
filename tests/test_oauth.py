@@ -660,7 +660,9 @@ def test_opening_the_link_does_not_use_it(config, clock, mocks):
     page, post = run(config, clock, mocks, scenario)
     assert "Sign in to Test Client?" in page.text and continue_url(post)
     # The confirm page may submit to the client's origin (its redirect follows the POST).
-    assert page.headers["content-security-policy"] == CSP.replace("form-action 'self'", "form-action 'self' https://client.test")
+    assert page.headers["content-security-policy"] == CSP.replace(
+        "form-action 'self'", "form-action 'self' https://client.test"
+    ).replace("default-src 'none';", "default-src 'none'; script-src 'self'; connect-src 'self';")
 
 
 def test_the_link_only_works_in_the_browser_that_asked(config, clock, mocks):
@@ -741,7 +743,9 @@ def test_responses_do_not_tell_whether_an_account_exists(config, clock, mocks):
 
     known, unknown = run(config, clock, mocks, scenario)
     assert known.status_code == unknown.status_code == 200
-    assert known.text == unknown.text
+    # Equal apart from the per-sign-in token the polling script carries.
+    mask = lambda text: re.sub(r'data-(finish|tab)="[0-9a-f]+"', r'data-\1=""', text)  # noqa: E731
+    assert mask(known.text) == mask(unknown.text)
     assert EMAIL not in known.text
 
 
@@ -865,6 +869,352 @@ def test_a_deleted_account_cannot_publish(config, clock, mocks, monkeypatch, cap
     assert r.status_code == 401 and refresh.status_code == 400
     out = capsys.readouterr().out
     assert "Deleted the account" in out and EMAIL not in out
+
+
+# Finishing in the tab where sign-in started
+
+
+class Script(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.scripts: list[dict] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self.scripts.append(dict(attrs))
+
+
+def finish_token(page_text: str) -> str:
+    parser = Script()
+    parser.feed(page_text)
+    assert len(parser.scripts) == 1 and parser.scripts[0]["src"] == "/auth/login.js"
+    return parser.scripts[0]["data-finish"]
+
+
+async def check_email(h: Harness):
+    """register → authorize → email. Returns (the "Check your email" page, verifier)."""
+    await h.register()
+    verifier, challenge = pkce()
+    _, fields = await h.login_page(challenge)
+    r = await h.submit_email(fields)
+    assert r.status_code == 200 and "Check your email" in r.text, r.text
+    return r, verifier
+
+
+def code_from(location: str) -> str:
+    parts = urlsplit(location)
+    assert f"{parts.scheme}://{parts.netloc}{parts.path}" == REDIRECT
+    query = parse_qs(parts.query)
+    assert query["state"] == ["state-123"]
+    return query["code"][0]
+
+
+def test_check_email_page_polls_with_a_same_origin_script(config, clock, mocks):
+    async def scenario(h: Harness):
+        r, _ = await check_email(h)
+        js = await h.http.get("/auth/login.js")
+        return r, js
+
+    r, js = run(config, clock, mocks, scenario)
+    assert "Keep this tab open. It continues by itself after you click the link." in r.text.replace("<strong>", "").replace("</strong>", "")
+    assert "Don't request another email; the newest link replaces older ones." in r.text
+    assert r.headers["content-security-policy"] == CSP.replace(
+        "default-src 'none';", "default-src 'none'; script-src 'self'; connect-src 'self';"
+    )
+    assert "<script>" not in r.text and "onload" not in r.text  # nothing inline
+    cookie = r.headers.get_list("set-cookie") if hasattr(r.headers, "get_list") else [r.headers["set-cookie"]]
+    pending = [c for c in cookie if c.startswith("ap_pending=")]
+    assert len(pending) == 1
+    lowered = pending[0].lower()
+    assert "httponly" in lowered and "secure" in lowered and "samesite=lax" in lowered and "path=/auth" in lowered
+    assert js.status_code == 200 and js.headers["content-type"].startswith("text/javascript")
+    assert "/auth/login/status" in js.text and "2000" in js.text and "15 * 60 * 1000" in js.text
+    assert 'addEventListener("visibilitychange"' in js.text and 'addEventListener("focus", poll)' in js.text
+    assert "document.hidden) { poll(); }" in js.text  # polls on becoming visible; never pauses while hidden
+
+
+def test_status_is_pending_then_confirmed_and_says_nothing_else(config, clock, mocks):
+    async def scenario(h: Harness):
+        await check_email(h)
+        before = await h.http.get("/auth/login/status")
+        page = await h.http.get(h.last_link())
+        await h.http.post("/auth/verify", data=hidden(page.text))
+        after = await h.http.get("/auth/login/status")
+        return before, after
+
+    before, after = run(config, clock, mocks, scenario)
+    assert before.status_code == 200 and before.json() == {"status": "pending"}
+    assert after.status_code == 200 and after.json() == {"status": "confirmed"}
+    assert before.headers["cache-control"] == "no-store"
+
+
+def test_same_tab_flow_still_finishes_in_the_link_tab(config, clock, mocks):
+    # No tab polls (the link was opened where sign-in started): the link tab gets the code.
+    async def scenario(h: Harness):
+        _, verifier = await check_email(h)
+        r = await h.confirm(h.last_link())
+        code = parse_qs(urlsplit(continue_url(r)).query)["code"][0]
+        tokens = await h.exchange(code, verifier)
+        status = await h.http.get("/auth/login/status")
+        return tokens, status
+
+    tokens, status = run(config, clock, mocks, scenario)
+    assert tokens["access_token"]
+    assert status.json() == {"status": "confirmed"}
+
+
+def test_different_tab_flow_sends_the_code_to_the_original_tab(config, clock, mocks):
+    async def scenario(h: Harness):
+        r, verifier = await check_email(h)
+        finish = finish_token(r.text)
+        assert (await h.http.get("/auth/login/status")).json() == {"status": "pending"}  # the first tab polls
+        link_tab = await h.confirm(h.last_link())  # same browser, another tab
+        clock.advance(2)
+        status = await h.http.get("/auth/login/status")
+        done = await h.http.get("/auth/login/finish", params={"csrf": finish})
+        code = code_from(done.headers["location"])
+        tokens = await h.exchange(code, verifier)
+        again = await h.http.get("/auth/login/finish", params={"csrf": finish})
+        clock.advance(20)
+        link_later = await h.http.get("/auth/login/continue")
+        return link_tab, status, done, tokens, again, link_later
+
+    link_tab, status, done, tokens, again, link_later = run(config, clock, mocks, scenario)
+    assert link_tab.status_code == 200
+    assert "You're signed in. Go back to the tab where you started; you can close this one." in link_tab.text.replace("&#x27;", "'")
+    assert "code=" not in link_tab.text
+    assert "20;url=/auth/login/continue" in link_tab.text
+    assert status.json() == {"status": "confirmed"}
+    assert done.status_code == 303 and done.headers["cache-control"] == "no-store"
+    assert tokens["access_token"]
+    assert again.status_code == 200 and "other tab" in again.text and "code=" not in again.text
+    assert "Continue here" not in link_later.text and "Go back to the tab" in link_later.text.replace("&#x27;", "'")
+
+
+def test_two_tabs_cannot_both_get_a_code(config, clock, mocks):
+    async def scenario(h: Harness):
+        r, _ = await check_email(h)
+        finish = finish_token(r.text)
+        await h.http.get("/auth/login/status")
+        await h.confirm(h.last_link())
+        clock.advance(21)  # the link tab may now offer Continue here
+        offer = await h.http.get("/auth/login/continue")
+        form = hidden(offer.text)
+        # Both tabs go for the code at once.
+        origin, link = await asyncio.gather(
+            h.http.get("/auth/login/finish", params={"csrf": finish}),
+            h.http.post("/auth/login/continue", data=form),
+        )
+        replay = await h.http.post("/auth/login/continue", data=form)
+        return offer, origin, link, replay
+
+    offer, origin, link, replay = run(config, clock, mocks, scenario)
+    assert "Continue here" in offer.text
+    got_code = [origin.status_code == 303, "code=" in link.text]
+    assert got_code.count(True) == 1, (origin.status_code, link.text)
+    assert "code=" not in replay.text and replay.status_code == 200
+    codes = [r for r in [origin.headers.get("location", ""), link.text] if "code=" in r]
+    assert len(codes) == 1
+
+
+def test_polling_without_the_cookie_is_404(config, clock, mocks):
+    async def scenario(h: Harness):
+        await check_email(h)
+        async with h.browser() as other:
+            none = await other.get("/auth/login/status")
+            other.cookies.set("ap_pending", "made-up", domain="mcp.test", path="/auth")
+            other.cookies.set("ap_signin", "made-up", domain="mcp.test", path="/auth")
+            wrong = await other.get("/auth/login/status")
+        # The right attempt id in another browser (no matching ap_signin) is refused too.
+        stolen = h.http.cookies.get("ap_pending")
+        async with h.browser() as thief:
+            thief.cookies.set("ap_pending", stolen, domain="mcp.test", path="/auth")
+            elsewhere = await thief.get("/auth/login/status")
+        return none, wrong, elsewhere
+
+    none, wrong, elsewhere = run(config, clock, mocks, scenario)
+    for r in (none, wrong, elsewhere):
+        assert r.status_code == 404 and r.content == b""
+
+
+def test_status_is_expired_after_15_minutes(config, clock, mocks):
+    async def scenario(h: Harness):
+        r, _ = await check_email(h)
+        clock.advance(15 * 60 + 1)
+        status = await h.http.get("/auth/login/status")
+        finish = await h.http.get("/auth/login/finish", params={"csrf": finish_token(r.text)})
+        return status, finish
+
+    status, finish = run(config, clock, mocks, scenario)
+    assert status.json() == {"status": "expired"}
+    assert finish.status_code == 400 and "location" not in finish.headers
+
+
+def test_a_poll_minutes_before_confirmation_still_sends_the_code_to_the_original_tab(config, clock, mocks):
+    # A background tab may poll only about once a minute: an old poll still counts.
+    async def scenario(h: Harness):
+        r, verifier = await check_email(h)
+        await h.http.get("/auth/login/status")
+        clock.advance(3 * 60)
+        link_tab = await h.confirm(h.last_link())
+        clock.advance(15)  # the person switches back: the tab polls at once
+        status = await h.http.get("/auth/login/status")
+        done = await h.http.get("/auth/login/finish", params={"csrf": finish_token(r.text)})
+        tokens = await h.exchange(code_from(done.headers["location"]), verifier)
+        clock.advance(20)
+        link_later = await h.http.get("/auth/login/continue")
+        return link_tab, status, done, tokens, link_later
+
+    link_tab, status, done, tokens, link_later = run(config, clock, mocks, scenario)
+    assert "Go back to the tab" in link_tab.text.replace("&#x27;", "'") and "code=" not in link_tab.text
+    assert status.json() == {"status": "confirmed"}
+    assert done.status_code == 303 and tokens["access_token"]
+    assert "Continue here" not in link_later.text
+
+
+def test_continue_here_after_20_seconds_when_the_original_tab_never_takes_the_code(config, clock, mocks):
+    async def scenario(h: Harness):
+        _, verifier = await check_email(h)
+        await h.http.get("/auth/login/status")  # the page loaded and polled once, then was closed
+        link_tab = await h.confirm(h.last_link())
+        clock.advance(19)
+        early = await h.http.get("/auth/login/continue")
+        clock.advance(1)
+        offer = await h.http.get("/auth/login/continue")
+        r = await h.http.post("/auth/login/continue", data=hidden(offer.text))
+        code = parse_qs(urlsplit(continue_url(r)).query)["code"][0]
+        tokens = await h.exchange(code, verifier)
+        # The original tab comes back too late: the code is gone.
+        late = await h.http.get("/auth/login/status")
+        return link_tab, early, offer, tokens, late
+
+    link_tab, early, offer, tokens, late = run(config, clock, mocks, scenario)
+    assert "Go back to the tab" in link_tab.text.replace("&#x27;", "'")
+    assert "Continue here" not in early.text and "1;url=/auth/login/continue" in early.text
+    assert offer.status_code == 200 and "Continue here" in offer.text
+    assert tokens["access_token"]
+    assert late.json() == {"status": "confirmed"}
+
+
+def test_continue_here_works_when_the_original_tab_never_polled(config, clock, mocks):
+    # No poll at all (same tab, or scripts off there): the link tab finishes with no wait,
+    # and Continue here then can't hand out a second code.
+    async def scenario(h: Harness):
+        r, verifier = await check_email(h)
+        link_tab = await h.confirm(h.last_link())
+        tokens = await h.exchange(parse_qs(urlsplit(continue_url(link_tab)).query)["code"][0], verifier)
+        clock.advance(21)
+        after = await h.http.get("/auth/login/continue")
+        finish = await h.http.get("/auth/login/finish", params={"csrf": finish_token(r.text)})
+        return tokens, after, finish
+
+    tokens, after, finish = run(config, clock, mocks, scenario)
+    assert tokens["access_token"]
+    assert "Continue here" not in after.text and "code=" not in after.text
+    assert finish.status_code == 200 and "location" not in finish.headers
+
+
+def tab_marker(page_text: str, src: str) -> str:
+    parser = Script()
+    parser.feed(page_text)
+    found = [s for s in parser.scripts if s.get("src") == src]
+    assert len(found) == 1
+    return found[0]["data-tab"]
+
+
+def test_the_link_page_gets_the_same_tab_marker_but_never_the_cookie_id(config, clock, mocks):
+    async def scenario(h: Harness):
+        r, _ = await check_email(h)
+        link_page = await h.http.get(h.last_link())
+        js = await h.http.get("/auth/verify.js")
+        return r, link_page, js, h.http.cookies.get("ap_pending")
+
+    r, link_page, js, attempt_id = run(config, clock, mocks, scenario)
+    marker = tab_marker(r.text, "/auth/login.js")
+    assert marker == tab_marker(link_page.text, "/auth/verify.js")
+    assert attempt_id not in r.text and attempt_id not in link_page.text
+    assert "<script>" not in link_page.text and 'id="signin-form"' in link_page.text
+    assert "same_tab" not in hidden(link_page.text)  # only the script adds it
+    assert js.status_code == 200 and "sessionStorage" in js.text and '"same_tab"' in js.text
+
+
+def test_same_tab_flag_finishes_at_once_even_after_polling(config, clock, mocks):
+    async def scenario(h: Harness):
+        _, verifier = await check_email(h)
+        await h.http.get("/auth/login/status")  # the page polled on load, in this same tab
+        page = await h.http.get(h.last_link())
+        r = await h.http.post("/auth/verify", data={**hidden(page.text), "same_tab": "1"})
+        tokens = await h.exchange(parse_qs(urlsplit(continue_url(r)).query)["code"][0], verifier)
+        return r, tokens
+
+    r, tokens = run(config, clock, mocks, scenario)
+    assert "Go back to the tab" not in r.text.replace("&#x27;", "'")
+    assert tokens["access_token"]
+
+
+def test_without_the_flag_a_polled_sign_in_still_goes_back(config, clock, mocks):
+    async def scenario(h: Harness):
+        await check_email(h)
+        await h.http.get("/auth/login/status")
+        return await h.confirm(h.last_link())
+
+    r = run(config, clock, mocks, scenario)
+    assert "Go back to the tab" in r.text.replace("&#x27;", "'") and "code=" not in r.text
+
+
+def test_same_tab_flag_cannot_give_out_a_second_code(config, clock, mocks):
+    async def scenario(h: Harness):
+        r, verifier = await check_email(h)
+        await h.http.get("/auth/login/status")
+        page = await h.http.get(h.last_link())
+        form = hidden(page.text)
+        await h.http.post("/auth/verify", data=form)  # another tab confirmed: Go back
+        done = await h.http.get("/auth/login/finish", params={"csrf": finish_token(r.text)})
+        tokens = await h.exchange(code_from(done.headers["location"]), verifier)
+        replay = await h.http.post("/auth/verify", data={**form, "same_tab": "1"})
+        return tokens, replay
+
+    tokens, replay = run(config, clock, mocks, scenario)
+    assert tokens["access_token"]
+    assert replay.status_code == 400 and "code=" not in replay.text
+
+
+def test_after_a_same_tab_finish_the_original_tab_gets_no_code(config, clock, mocks):
+    async def scenario(h: Harness):
+        r, _ = await check_email(h)
+        await h.http.get("/auth/login/status")
+        page = await h.http.get(h.last_link())
+        confirm = await h.http.post("/auth/verify", data={**hidden(page.text), "same_tab": "1"})
+        origin = await h.http.get("/auth/login/finish", params={"csrf": finish_token(r.text)})
+        return confirm, origin
+
+    confirm, origin = run(config, clock, mocks, scenario)
+    assert continue_url(confirm)
+    assert origin.status_code == 200 and "location" not in origin.headers and "code=" not in origin.text
+
+
+def test_finish_needs_the_pages_token(config, clock, mocks):
+    async def scenario(h: Harness):
+        await check_email(h)
+        await h.http.get("/auth/login/status")
+        await h.confirm(h.last_link())
+        return await h.http.get("/auth/login/finish", params={"csrf": "0" * 64})
+
+    r = run(config, clock, mocks, scenario)
+    assert r.status_code == 400 and "location" not in r.headers
+
+
+def test_a_new_email_replaces_the_older_link(config, clock, mocks):
+    async def scenario(h: Harness):
+        await h.register()
+        _, fields = await h.login_page(pkce()[1])
+        await h.submit_email(fields)
+        old = h.last_link()
+        await h.submit_email(fields)
+        return await h.http.get(old), await h.http.get(h.last_link())
+
+    old, new = run(config, clock, mocks, scenario)
+    assert old.status_code == 400 and new.status_code == 200
 
 
 # Nothing secret in responses or logs

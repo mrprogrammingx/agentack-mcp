@@ -14,12 +14,41 @@
    the same URL after 3 seconds. The link works on its own, for custom-scheme and
    localhost callbacks a refresh may not follow.
 
+Finishing in the tab where sign-in started. Clients such as MCP Inspector keep `state` and the
+PKCE verifier per tab, so the code has to reach the tab that started, not the one that
+opened the email link:
+
+4. POST /auth/login also creates a pending sign-in (random id, stored hashed, bound to the
+   link) and sets the ap_pending cookie. The "Check your email" page loads /auth/login.js,
+   which polls GET /auth/login/status right away, then every 2 seconds for 15 minutes, and
+   at once whenever the tab becomes visible or gets focus (background tabs throttle timers
+   to about once a minute, so the switch back is what finishes the sign-in). The status
+   is {"status": "pending" | "confirmed" | "expired"} and only readable with the cookie
+   (404 otherwise).
+5. POST /auth/verify marks the pending sign-in confirmed. If the first tab has polled at
+   least once since this email was sent (and the sign-in hasn't expired), the link tab says
+   "Go back to the tab where you started" and the first tab goes to GET /auth/login/finish,
+   which issues the code and redirects to the client. If it never polled (the link was
+   opened in the same tab, or scripts don't run there), the link tab finishes as before.
+   If the first tab hasn't taken the code 20 seconds after confirmation, the link tab's
+   refresh shows a "Continue here" button (POST /auth/login/continue).
+6. The same tab: the "Check your email" page polls on load, so "has polled" can't tell a
+   link opened in that very tab. login.js keeps a tab marker in sessionStorage (it survives
+   navigation within a tab; a new tab starts empty). The marker is an HMAC of the pending
+   sign-in, never the cookie's id. The link page's /auth/verify.js adds same_tab=1 to the
+   Sign in form when it finds this sign-in's marker, and removes the marker on submit; the
+   server then finishes in this tab at once (still one code). Without JavaScript the link
+   page works as before. Exactly one tab gets the code: a
+   single UPDATE ... WHERE claimed_at IS NULL, as for the one-use link.
+
 The link only works in the browser that asked for it (an HttpOnly cookie set on the
 sign-in page). Without that, anyone could start a sign-in from their own client with
 someone else's address, and the owner's click on a genuine email would hand the attacker
 a token.
 
-Pages: server-rendered, no scripts, no third-party anything, strict CSP, a CSRF token on
+Pages: server-rendered, no inline scripts (the one script is served from /auth/login.js
+and allowed by script-src 'self' only on the "Check your email" page), no third-party
+anything, strict CSP, a CSRF token on
 every form, Cache-Control: no-store, Referrer-Policy: no-referrer.
 """
 
@@ -37,7 +66,7 @@ from urllib.parse import urlsplit
 
 from mcp.server.auth.provider import construct_redirect_uri
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, Response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import Route
 
 from agentack_mcp.client import (
@@ -59,6 +88,8 @@ LINKS_PER_EMAIL_PER_HOUR = 3
 LINKS_PER_IP_PER_HOUR = 10
 HOUR = 3600
 COOKIE = "ap_signin"
+PENDING_COOKIE = "ap_pending"
+HANDOFF_WAIT = 20  # seconds after confirmation before the link tab may offer Continue here
 MAX_FORM_BYTES = 8 * 1024
 EMAIL_RE = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s.]+")  # the same rule as AgenTack
 MAX_EMAIL_LENGTH = 254
@@ -95,6 +126,78 @@ button { margin-top: 1rem; width: 100%; padding: .65rem; font: inherit; font-wei
 button:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 """
 
+# The "Check your email" page's poller. Served from /auth/login.js (script-src 'self').
+SCRIPT = """\
+(function () {
+  "use strict";
+  var me = document.currentScript;
+  var finish = me ? me.getAttribute("data-finish") : "";
+  var tab = me ? me.getAttribute("data-tab") : "";
+  try { if (tab) { window.sessionStorage.setItem("agentack-signin-tab", tab); } } catch (e) { /* storage off */ }
+  var EVERY = 2000, FOR = 15 * 60 * 1000;
+  var EXPIRED = "This sign-in has expired. Go back to the app you were connecting and connect AgenTack again.";
+  var started = Date.now(), timer = null, busy = false, done = false;
+  function say(text) {
+    var el = document.getElementById("signin-status");
+    if (el) { el.textContent = text; }
+  }
+  function stop(text) {
+    done = true;
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (text) { say(text); }
+  }
+  // Background tabs throttle this timer (to about once a minute); polling never stops for that.
+  // After 15 minutes the timer stops, but switching back still asks once: a sign-in
+  // confirmed near the end can still finish.
+  function later() {
+    if (!done && !timer && Date.now() - started < FOR) { timer = setTimeout(poll, EVERY); }
+  }
+  function poll() {
+    if (timer) { clearTimeout(timer); timer = null; }
+    if (done || busy) { return; }
+    busy = true;
+    fetch("/auth/login/status", { credentials: "same-origin", cache: "no-store" })
+      .then(function (r) { return r.status === 404 ? { status: "expired" } : r.ok ? r.json() : { status: "pending" }; })
+      .then(function (body) {
+        busy = false;
+        if (body.status === "confirmed") {
+          stop("Signed in. Continuing…");
+          window.location.replace("/auth/login/finish?csrf=" + encodeURIComponent(finish));
+        } else if (body.status === "expired") {
+          stop(EXPIRED);
+        } else {
+          later();
+        }
+      }, function () { busy = false; later(); });
+  }
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) { poll(); } });
+  window.addEventListener("focus", poll);
+  poll();
+})();
+"""
+
+# The link page: marks the form as the same tab when this tab started the sign-in.
+VERIFY_SCRIPT = """\
+(function () {
+  "use strict";
+  var me = document.currentScript;
+  var tab = me ? me.getAttribute("data-tab") : "";
+  var form = document.getElementById("signin-form");
+  var KEY = "agentack-signin-tab";
+  var stored = null;
+  try { stored = window.sessionStorage.getItem(KEY); } catch (e) { return; }
+  if (!form || !tab || stored !== tab) { return; }
+  var input = document.createElement("input");
+  input.type = "hidden";
+  input.name = "same_tab";
+  input.value = "1";
+  form.appendChild(input);
+  form.addEventListener("submit", function () {
+    try { window.sessionStorage.removeItem(KEY); } catch (e) { /* storage off */ }
+  });
+})();
+"""
+
 
 def normalize_email(raw: str) -> str | None:
     email = raw.strip().lower()
@@ -123,9 +226,12 @@ def client_ip(request: Request, header: str) -> str:
 
 
 def page(
-    title: str, body: str, *, status: int = 200, form_action: str | None = None, refresh: str | None = None
+    title: str, body: str, *, status: int = 200, form_action: str | None = None, refresh: str | None = None,
+    script: bool = False,
 ) -> Response:
     csp = CSP if form_action is None else CSP.replace("form-action 'self'", f"form-action 'self' {form_action}")
+    if script:
+        csp = csp.replace("default-src 'none';", "default-src 'none'; script-src 'self'; connect-src 'self';")
     refresh_tag = f"<meta http-equiv=\"refresh\" content=\"{_e(refresh)}\">" if refresh else ""
     document = (
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
@@ -186,6 +292,16 @@ def too_many() -> Response:
     return notice("Too many sign-in emails", "Please wait an hour and try again.", 429)
 
 
+SIGNED_IN_ELSEWHERE = "You're signed in. Go back to the tab where you started; you can close this one."
+
+
+def go_back(refresh_after: int) -> Response:
+    """The link tab while the first tab finishes. The refresh comes back to /auth/login/continue,
+    which shows a Continue button if the first tab never picked the sign-in up."""
+    body = f"<h1>You're signed in</h1><p>{_e(SIGNED_IN_ELSEWHERE)}</p>"
+    return page("Signed in", body, refresh=f"{max(refresh_after, 1)};url=/auth/login/continue")
+
+
 def signed_in(client_name: str, target: str, limits: str | None) -> Response:
     """The end of sign-in. `target` carries the authorization code: it appears only in the
     Continue link and the refresh, the page is no-store and no-referrer, and nothing logs it."""
@@ -214,6 +330,12 @@ class SignIn:
             Route("/auth/style.css", self.style, methods=["GET"]),
             Route("/auth/login", self.login_page, methods=["GET"]),
             Route("/auth/login", self.login_submit, methods=["POST"]),
+            Route("/auth/login.js", self.script, methods=["GET"]),
+            Route("/auth/verify.js", self.verify_script, methods=["GET"]),
+            Route("/auth/login/status", self.status, methods=["GET"]),
+            Route("/auth/login/finish", self.finish, methods=["GET"]),
+            Route("/auth/login/continue", self.continue_page, methods=["GET"]),
+            Route("/auth/login/continue", self.continue_submit, methods=["POST"]),
             Route("/auth/verify", self.verify_page, methods=["GET"]),
             Route("/auth/verify", self.verify_submit, methods=["POST"]),
         ]
@@ -251,6 +373,22 @@ class SignIn:
         return self.crypto.mac("ip", client_ip(request, self.config.client_ip_header))
 
     # Pages
+
+    async def script(self, request: Request) -> Response:
+        return PlainTextResponse(
+            SCRIPT, media_type="text/javascript",
+            headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"},
+        )
+
+    async def verify_script(self, request: Request) -> Response:
+        return PlainTextResponse(
+            VERIFY_SCRIPT, media_type="text/javascript",
+            headers={"Cache-Control": "public, max-age=3600", "X-Content-Type-Options": "nosniff"},
+        )
+
+    def _tab_marker(self, attempt_hash: str) -> str:
+        """What sessionStorage holds: names the pending sign-in without being its cookie id."""
+        return self.crypto.mac("tab", attempt_hash)
 
     async def style(self, request: Request) -> Response:
         return PlainTextResponse(
@@ -309,7 +447,18 @@ class SignIn:
             return too_many()
         token = random_token()
         token_hash = sha256_hex(token)
+        attempt = random_token()
         with self.store.write() as conn:
+            # The newest link replaces older ones for this sign-in in this browser.
+            conn.execute(
+                "UPDATE magic_links SET used_at = ? WHERE pending_hash = ? AND browser_hash = ? AND used_at IS NULL",
+                (now, sha256_hex(handle), sha256_hex(browser)),
+            )
+            conn.execute(
+                "INSERT INTO login_attempts (attempt_hash, token_hash, pending_hash, browser_hash, expires_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (sha256_hex(attempt), token_hash, sha256_hex(handle), sha256_hex(browser), now + LINK_TTL),
+            )
             conn.execute(
                 "INSERT INTO magic_links (token_hash, pending_hash, email_hash, email_enc, browser_hash, expires_at)"
                 " VALUES (?, ?, ?, ?, ?, ?)",
@@ -324,13 +473,24 @@ class SignIn:
             logger.error("sign-in email not sent: %s", exc)
             return notice("We couldn't send the email", "Please try again in a few minutes.", 503)
         # The same page for every address: it never says whether an account exists.
-        return page(
+        finish = self.crypto.csrf_token("finish", sha256_hex(attempt), browser)
+        response = page(
             "Check your email",
             "<h1>Check your email</h1>"
             "<p>We sent a sign-in link to the address you entered. Open it <strong>in this browser</strong>.</p>"
-            "<p class=\"muted\">The link expires in 15 minutes and works once. No email? Check your spam folder, "
-            "or go back and try again.</p>",
+            "<p><strong>Keep this tab open.</strong> It continues by itself after you click the link.</p>"
+            "<p>Don't request another email; the newest link replaces older ones.</p>"
+            "<p id=\"signin-status\" class=\"muted\" role=\"status\" aria-live=\"polite\">"
+            "The link expires in 15 minutes and works once. No email? Check your spam folder.</p>"
+            f"<script src=\"/auth/login.js\" data-finish=\"{_e(finish)}\""
+            f" data-tab=\"{_e(self._tab_marker(sha256_hex(attempt)))}\"></script>",
+            script=True,
         )
+        response.set_cookie(
+            PENDING_COOKIE, attempt, max_age=2 * LINK_TTL, path="/auth", httponly=True, samesite="lax",
+            secure=self.config.secure_cookies,
+        )
+        return response
 
     def _link(self, token: str) -> Any:
         return self.store.one(
@@ -356,26 +516,33 @@ class SignIn:
         redirect_uri = json.loads(pending["params_json"])["redirect_uri"]
         name, host = await self._client_label(pending["client_id"], redirect_uri)
         csrf = self.crypto.csrf_token("verify", link["token_hash"], browser)
+        attempt = self.store.one("SELECT attempt_hash FROM login_attempts WHERE token_hash = ?", link["token_hash"])
+        tab_script = (
+            f"<script src=\"/auth/verify.js\" data-tab=\"{_e(self._tab_marker(attempt['attempt_hash']))}\"></script>"
+            if attempt is not None else ""
+        )
         body = (
             f"<h1>Sign in to {_e(name)}?</h1>"
             f"<p><strong>{_e(name)}</strong> will publish websites with your AgenTack account.</p>"
             f"<p class=\"muted\">You'll return to {_e(host)}. If you didn't start this, close this page.</p>"
-            "<form method=\"post\" action=\"/auth/verify\">"
+            "<form id=\"signin-form\" method=\"post\" action=\"/auth/verify\">"
             f"<input type=\"hidden\" name=\"token\" value=\"{_e(token)}\">"
             f"<input type=\"hidden\" name=\"csrf\" value=\"{_e(csrf)}\">"
             "<button type=\"submit\">Sign in</button>"
             "</form>"
+            f"{tab_script}"
         )
         # The POST answers with a redirect to the client. Browsers apply form-action to that
         # redirect too, so this one page also allows the client's own origin.
         parts = urlsplit(redirect_uri)
-        return page("Confirm sign-in", body, form_action=f"{parts.scheme}://{parts.netloc}")
+        return page("Confirm sign-in", body, form_action=f"{parts.scheme}://{parts.netloc}", script=bool(tab_script))
 
     async def verify_submit(self, request: Request) -> Response:
         form = await self._form(request)
         if form is None:
             return bad_form()
         token, csrf = str(form.get("token") or ""), str(form.get("csrf") or "")
+        same_tab = str(form.get("same_tab") or "") == "1"
         browser = request.cookies.get(COOKIE, "")
         token_hash = sha256_hex(token)
         if not browser or not self.crypto.check_csrf(csrf, "verify", token_hash, browser):
@@ -407,13 +574,140 @@ class SignIn:
             if exc.code == "key_revoked":
                 return notice("This account is disabled", "Its key was revoked. Contact the AgenTack operator.", 403)
             return notice("Sign-in couldn't be finished", f"AgenTack didn't answer. {START_AGAIN}", 502)
-        params = json.loads(pending["params_json"])
-        code = self.provider.issue_code(pending["client_id"], account_id, params)
+        now = self.provider.now()
+        with self.store.write() as conn:
+            conn.execute(
+                "UPDATE login_attempts SET confirmed_at = ?, account_id = ? WHERE token_hash = ? AND confirmed_at IS NULL",
+                (now, account_id, token_hash),
+            )
+            attempt = conn.execute("SELECT * FROM login_attempts WHERE token_hash = ?", (token_hash,)).fetchone()
+        if (
+            not same_tab and attempt is not None and attempt["last_poll_at"] is not None and now < attempt["expires_at"]
+        ):
+            # The first tab has polled since this email was sent: it takes the code. Its timers
+            # may be throttled in the background, so how long ago doesn't matter. This tab
+            # waits, then may continue.
+            return go_back(HANDOFF_WAIT)
+        # Same tab, or nothing polled: finish here, if the code is still to be had.
+        if attempt is not None and not self._claim(attempt["attempt_hash"]):
+            return notice("You're signed in", _e(SIGNED_IN_ELSEWHERE), 200)
+        return await self._signed_in_here(pending["client_id"], account_id, json.loads(pending["params_json"]))
+
+    async def _signed_in_here(self, client_id: str, account_id: int, params: dict[str, Any]) -> Response:
+        code = self.provider.issue_code(client_id, account_id, params)
         logger.info("sign-in completed")
         # The same target the 303 used to send: the redirect URI checked at /authorize.
         target = construct_redirect_uri(params["redirect_uri"], code=code, state=params["state"])
-        name, _ = await self._client_label(pending["client_id"], params["redirect_uri"])
+        name, _ = await self._client_label(client_id, params["redirect_uri"])
         return signed_in(name, target, await self._limits_line(account_id))
+
+    # The pending sign-in (the tab that started, and the link tab's fallback)
+
+    def _attempt(self, request: Request) -> Any:
+        """The pending sign-in this browser's ap_pending cookie names, or None."""
+        attempt = request.cookies.get(PENDING_COOKIE, "")
+        browser = request.cookies.get(COOKIE, "")
+        if not attempt or not browser:
+            return None
+        row = self.store.one("SELECT * FROM login_attempts WHERE attempt_hash = ?", sha256_hex(attempt))
+        if row is None or row["browser_hash"] != sha256_hex(browser):
+            return None
+        return row
+
+    def _confirmed(self, row: Any, now: int) -> bool:
+        return row["confirmed_at"] is not None and now < row["confirmed_at"] + LINK_TTL
+
+    def _claim(self, attempt_hash: str) -> bool:
+        """Take the right to the code. Exactly one caller ever gets True, as for the one-use link."""
+        now = self.provider.now()
+        with self.store.write() as conn:
+            return conn.execute(
+                "UPDATE login_attempts SET claimed_at = ? WHERE attempt_hash = ? AND claimed_at IS NULL"
+                " AND confirmed_at IS NOT NULL AND confirmed_at > ?",
+                (now, attempt_hash, now - LINK_TTL),
+            ).rowcount == 1
+
+    def _params(self, row: Any) -> tuple[str, dict[str, Any]] | None:
+        pending = self.store.one("SELECT client_id, params_json FROM pending_auth WHERE handle_hash = ?", row["pending_hash"])
+        if pending is None:
+            return None
+        return pending["client_id"], json.loads(pending["params_json"])
+
+    async def status(self, request: Request) -> Response:
+        row = self._attempt(request)
+        if row is None:
+            return Response(status_code=404, headers=PAGE_HEADERS)
+        now = self.provider.now()
+        if self._confirmed(row, now):
+            state = "confirmed"
+        elif row["confirmed_at"] is None and now < row["expires_at"]:
+            state = "pending"
+        else:
+            state = "expired"
+        if state != "expired":
+            with self.store.write() as conn:
+                conn.execute("UPDATE login_attempts SET last_poll_at = ? WHERE attempt_hash = ?", (now, row["attempt_hash"]))
+        return JSONResponse({"status": state}, headers=PAGE_HEADERS)
+
+    async def finish(self, request: Request) -> Response:
+        """The tab that started: issue the code once and redirect to the client with the original state."""
+        row = self._attempt(request)
+        browser = request.cookies.get(COOKIE, "")
+        if row is None or not self.crypto.check_csrf(
+            request.query_params.get("csrf", ""), "finish", row["attempt_hash"], browser
+        ):
+            return expired_request()
+        if not self._confirmed(row, self.provider.now()):
+            return expired_request()
+        if not self._claim(row["attempt_hash"]):
+            return notice("You're signed in", "Sign-in finished in your other tab. You can close this one.", 200)
+        found = self._params(row)
+        if found is None:
+            return expired_request()
+        client_id, params = found
+        code = self.provider.issue_code(client_id, int(row["account_id"]), params)
+        logger.info("sign-in completed")
+        target = construct_redirect_uri(params["redirect_uri"], code=code, state=params["state"])
+        return Response(status_code=303, headers={**PAGE_HEADERS, "Location": target})
+
+    async def continue_page(self, request: Request) -> Response:
+        """The link tab after HANDOFF_WAIT: a Continue button if the first tab never came back."""
+        row = self._attempt(request)
+        now = self.provider.now()
+        if row is None or not self._confirmed(row, now):
+            return expired_request()
+        if row["claimed_at"] is not None:
+            return notice("You're signed in", _e(SIGNED_IN_ELSEWHERE), 200)
+        if now - row["confirmed_at"] < HANDOFF_WAIT:
+            return go_back(HANDOFF_WAIT - (now - row["confirmed_at"]))
+        browser = request.cookies.get(COOKIE, "")
+        csrf = self.crypto.csrf_token("continue", row["attempt_hash"], browser)
+        body = (
+            "<h1>You're signed in</h1>"
+            "<p>The tab where you started didn't pick this up. You can continue here instead.</p>"
+            "<form method=\"post\" action=\"/auth/login/continue\">"
+            f"<input type=\"hidden\" name=\"csrf\" value=\"{_e(csrf)}\">"
+            "<button type=\"submit\">Continue here</button>"
+            "</form>"
+        )
+        return page("Signed in", body)
+
+    async def continue_submit(self, request: Request) -> Response:
+        form = await self._form(request)
+        if form is None:
+            return bad_form()
+        row = self._attempt(request)
+        browser = request.cookies.get(COOKIE, "")
+        if row is None or not self.crypto.check_csrf(str(form.get("csrf") or ""), "continue", row["attempt_hash"], browser):
+            return bad_form()
+        if not self._claim(row["attempt_hash"]):
+            if row["claimed_at"] is not None:
+                return notice("You're signed in", _e(SIGNED_IN_ELSEWHERE), 200)
+            return expired_request()
+        found = self._params(row)
+        if found is None:
+            return expired_request()
+        return await self._signed_in_here(found[0], int(row["account_id"]), found[1])
 
     async def _limits_line(self, account_id: int) -> str | None:
         """One line about the key's limits, from GET /v1/account. None if it fails or is slow."""
