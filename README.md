@@ -1,7 +1,10 @@
 # agentack-mcp
 
+[![Claude Directory](https://img.shields.io/badge/Claude-Official_Connector_Directory-D97757?style=for-the-badge&logo=claude&logoColor=white)](https://claude.ai/directory)
+[![Gemini CLI](https://img.shields.io/badge/Gemini_CLI-Extensions_Gallery-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://geminicli.com/extensions/?name=mrprogrammingxagentack-mcp)
 [![AgenTack MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp)
 [![agentack-mcp MCP server – tools and quality score on Glama](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp)
+[![M8ven Score](https://m8ven.ai/badge/mcp/mrprogrammingx/agentack-mcp)](https://m8ven.ai/mcp/mrprogrammingx/agentack-mcp?s=readme)
 
 A small [MCP](https://modelcontextprotocol.io) server that lets an AI assistant publish a
 static website through the [AgenTack](https://agentack.app) API
@@ -56,25 +59,72 @@ key's limits and usage.
 
 ## Quick start (hosted, nothing to install)
 
-In claude.ai, ChatGPT or the Gemini app: add `https://mcp.agentack.app/mcp` as
-a custom connector and sign in with your email when asked. See
+Connect your client, sign in with your email when asked (there is no password), then ask:
+"Create a one-page website for a coffee shop and publish it."
+
+### Claude (web and desktop)
+
+AgenTack is listed in the official Claude Connector Directory, so there is no URL to
+configure:
+
+1. Open **Claude** → **Settings** → **Connectors**.
+2. Search for **AgenTack** and click **Connect**.
+3. Authorize with your AgenTack account (your email; the first sign-in creates it).
+
+### Claude Code (CLI)
+
+```bash
+claude mcp add --transport http agentack https://mcp.agentack.app/mcp
+```
+
+Then run `/mcp` in Claude Code, pick `agentack` and sign in.
+
+### Gemini CLI and Antigravity CLI (`agy`)
+
+This repository is both a Gemini CLI extension and an Antigravity CLI plugin, so the same
+URL installs directly in either:
+
+```bash
+# Gemini CLI
+gemini extensions install https://github.com/mrprogrammingx/agentack-mcp
+
+# Antigravity CLI
+agy plugin install https://github.com/mrprogrammingx/agentack-mcp
+```
+
+To sign in, run `/mcp auth agentack` in Gemini CLI if the page doesn't open by itself. In
+Antigravity CLI, run `/plugin`, expand **agentack** under Installed and choose **Sign in**.
+
+### Other MCP clients (Cursor, Windsurf, VS Code, ...)
+
+Add the remote Streamable HTTP server `https://mcp.agentack.app/mcp`. For Cursor, in
+`~/.cursor/mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "agentack": {
+      "url": "https://mcp.agentack.app/mcp"
+    }
+  }
+}
+```
+
+Windsurf uses `serverUrl` instead of `url`. VS Code uses `servers` instead of `mcpServers`,
+with `"type": "http"` next to `url`. For ChatGPT and the Gemini app, see
 [Connecting from chat apps](#connecting-from-chat-apps-oauth-sign-in).
 
-In Claude Code, Gemini CLI, Cursor or VS Code, with a key:
+### With an API key instead of signing in
 
-1. Get an AgenTack API key: a free trial key on
-   [agents.agentack.site](https://agents.agentack.site/#try) ("Try it free"), or a
-   permanent one from the operator.
-2. Add the hosted server to your client by URL, `https://mcp.agentack.app/mcp`, with your key as a Bearer
-   header. Claude Code:
+Get a free trial key on [agents.agentack.site](https://agents.agentack.site/#try) ("Try it
+free"), or a permanent one from the operator, and send it as a Bearer header. Claude Code:
 
-   ```bash
-   claude mcp add --transport http agentack https://mcp.agentack.app/mcp --header "Authorization: Bearer your-key"
-   ```
+```bash
+claude mcp add --transport http agentack https://mcp.agentack.app/mcp --header "Authorization: Bearer your-key"
+```
 
-   Gemini CLI, Cursor and VS Code each use a different config format: see
-   [Connecting to a hosted server](#connecting-to-a-hosted-server).
-3. Ask: "Create a one-page website for a coffee shop and publish it."
+For Gemini CLI, Cursor and VS Code, see
+[Connecting to a hosted server](#connecting-to-a-hosted-server).
 
 ## Install and run
 
@@ -301,8 +351,8 @@ you in. Use the URL `https://mcp.agentack.app/mcp` (or your own deployment's).
 The menus move from time to time; look for "custom connector" or "MCP server".
 
 - **claude.ai** (also Claude Desktop and mobile, which share the connectors): Settings →
-  Connectors → **Add custom connector**. Name `AgenTack`, URL as above, no client ID or
-  secret. Then **Connect**.
+  Connectors, search for **AgenTack**, then **Connect**. For your own deployment, choose
+  **Add custom connector** instead: name `AgenTack`, its URL, no client ID or secret.
 - **ChatGPT**: Settings → Apps & Connectors → Advanced settings → turn on **Developer
   mode**, then **Create** a connector with the URL as above and authentication **OAuth**.
   Pick it in a chat from the tools menu.
