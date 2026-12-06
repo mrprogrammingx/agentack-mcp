@@ -4,7 +4,7 @@
 [![Gemini CLI](https://img.shields.io/badge/Gemini_CLI-Extensions_Gallery-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://geminicli.com/extensions/?name=mrprogrammingxagentack-mcp)
 [![AgenTack MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp)
 [![agentack-mcp MCP server – tools and quality score on Glama](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp)
-[![M8ven Score](https://m8ven.ai/badge/mcp/mrprogrammingx/agentack-mcp)](https://m8ven.ai/mcp/mrprogrammingx/agentack-mcp?s=readme)
+[![M8ven Score](https://m8ven.ai/badge/mcp/mrprogrammingx-agentack-mcp-vjctny?v=7c5fc93ccdbf6762d88837a0574577b1)](https://m8ven.ai/mcp/mrprogrammingx-agentack-mcp-vjctny?s=readme)
 
 A small [MCP](https://modelcontextprotocol.io) server that lets an AI assistant publish a
 static website through the [AgenTack](https://agentack.app) API
