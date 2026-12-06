@@ -9,6 +9,7 @@
   "homepage": "https://agentack.app",
   "repository": "https://github.com/mrprogrammingx/agentack-mcp",
   "license": "MIT",
+  "logo": "assets/logo.png",
   "keywords": ["mcp", "website", "static-site", "publishing"],
   "mcpServers": "./.cursor-plugin/mcp.json",
   "skills": "./skills/"
