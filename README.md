@@ -1,6 +1,6 @@
 # agentack-mcp
 
-[![Claude Directory](https://img.shields.io/badge/Claude-Official_Connector_Directory-D97757?style=for-the-badge&logo=claude&logoColor=white)](https://claude.ai/directory)
+[![Claude Directory](https://img.shields.io/badge/Claude-Official_Connector_Directory-D97757?style=for-the-badge&logo=claude&logoColor=white)](https://claude.ai/directory/connectors/agentack)
 [![Gemini CLI](https://img.shields.io/badge/Gemini_CLI-Extensions_Gallery-4285F4?style=for-the-badge&logo=google&logoColor=white)](https://geminicli.com/extensions/?name=mrprogrammingxagentack-mcp)
 [![AgenTack MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp)
 [![agentack-mcp MCP server – tools and quality score on Glama](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp)
