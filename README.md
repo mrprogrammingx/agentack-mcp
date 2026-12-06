@@ -95,6 +95,13 @@ agy plugin install https://github.com/mrprogrammingx/agentack-mcp
 To sign in, run `/mcp auth agentack` in Gemini CLI if the page doesn't open by itself. In
 Antigravity CLI, run `/plugin`, expand **agentack** under Installed and choose **Sign in**.
 
+### VS Code (GitHub Copilot)
+
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_AgenTack-0098FF?style=for-the-badge)](https://vscode.dev/redirect/mcp/install?name=agentack&config=%7B%22type%22%3A%22http%22%2C%22url%22%3A%22https%3A%2F%2Fmcp.agentack.app%2Fmcp%22%7D)
+
+Click the button, confirm the install in VS Code and sign in when asked. Then use AgenTack
+from Copilot Chat in agent mode.
+
 ### Other MCP clients (Cursor, Windsurf, VS Code, ...)
 
 Add the remote Streamable HTTP server `https://mcp.agentack.app/mcp`. For Cursor, in
