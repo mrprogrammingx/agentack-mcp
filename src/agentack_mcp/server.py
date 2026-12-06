@@ -218,16 +218,24 @@ CREATE_WEBSITE_ANNOTATIONS = ToolAnnotations(
 RENAME_WEBSITE_ANNOTATIONS = ToolAnnotations(
     title="Rename website", read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
 )
-ACCOUNT_STATUS_ANNOTATIONS = ToolAnnotations(title="Account status", read_only_hint=True, open_world_hint=False)
+ACCOUNT_STATUS_ANNOTATIONS = ToolAnnotations(
+    title="Account status", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
 UPDATE_WEBSITE_ANNOTATIONS = ToolAnnotations(
     title="Update website", read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
 )
 DELETE_WEBSITE_ANNOTATIONS = ToolAnnotations(
     title="Delete website", read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=True
 )
-LIST_WEBSITES_ANNOTATIONS = ToolAnnotations(title="List websites", read_only_hint=True, open_world_hint=False)
-GET_WEBSITE_ANNOTATIONS = ToolAnnotations(title="Get website", read_only_hint=True, open_world_hint=False)
-CHECK_SITE_NAME_ANNOTATIONS = ToolAnnotations(title="Check site name", read_only_hint=True, open_world_hint=False)
+LIST_WEBSITES_ANNOTATIONS = ToolAnnotations(
+    title="List websites", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
+GET_WEBSITE_ANNOTATIONS = ToolAnnotations(
+    title="Get website", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
+CHECK_SITE_NAME_ANNOTATIONS = ToolAnnotations(
+    title="Check site name", read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+)
 
 
 class SiteFile(BaseModel):

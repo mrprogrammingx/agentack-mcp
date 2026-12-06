@@ -520,7 +520,10 @@ def test_every_tool_has_a_title_and_annotations():
 
     tools = {t.name: t for t in asyncio.run(run()).tools}
     expected = {
-        "account_status": ("Account status", {"read_only_hint": True, "open_world_hint": False}),
+        "account_status": (
+            "Account status",
+            {"read_only_hint": True, "destructive_hint": False, "idempotent_hint": True, "open_world_hint": False},
+        ),
         "create_website": (
             "Create website",
             {"read_only_hint": False, "destructive_hint": False, "idempotent_hint": False, "open_world_hint": True},
@@ -537,9 +540,18 @@ def test_every_tool_has_a_title_and_annotations():
             "Delete website",
             {"read_only_hint": False, "destructive_hint": True, "idempotent_hint": True, "open_world_hint": True},
         ),
-        "list_websites": ("List websites", {"read_only_hint": True, "open_world_hint": False}),
-        "get_website": ("Get website", {"read_only_hint": True, "open_world_hint": False}),
-        "check_site_name": ("Check site name", {"read_only_hint": True, "open_world_hint": False}),
+        "list_websites": (
+            "List websites",
+            {"read_only_hint": True, "destructive_hint": False, "idempotent_hint": True, "open_world_hint": False},
+        ),
+        "get_website": (
+            "Get website",
+            {"read_only_hint": True, "destructive_hint": False, "idempotent_hint": True, "open_world_hint": False},
+        ),
+        "check_site_name": (
+            "Check site name",
+            {"read_only_hint": True, "destructive_hint": False, "idempotent_hint": True, "open_world_hint": False},
+        ),
     }
     assert set(tools) == set(expected)
     for name, (title, hints) in expected.items():
