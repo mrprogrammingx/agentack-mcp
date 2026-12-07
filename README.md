@@ -443,6 +443,8 @@ to AgenTack as before; anything else must be an access token this server issued.
 | `AGENTACK_INTERNAL_SECRET` | | The same value as `AGENTACK_INTERNAL_SECRET` in the AgenTack app. **Secret.** |
 | `MCP_CLIENT_IP_HEADER` | `CF-Connecting-IP` | Client IP for rate limits, behind a proxy. Empty: the TCP peer. |
 | `MCP_MAIL_BACKEND` | `resend` | `console` prints links instead (only for a localhost `MCP_PUBLIC_URL`). |
+| `MCP_REVIEWER_EMAIL`, `MCP_REVIEWER_PASSWORD` | | One demo account that app-directory reviewers open with a password (at least 20 characters). Both empty: off. **Secret.** |
+| `MCP_OPENAI_CHALLENGE` | | OpenAI's domain-verification token, served at `/.well-known/openai-apps-challenge`. Empty: 404. |
 
 OAuth is on only when `MCP_PUBLIC_URL`, `MCP_ENCRYPTION_KEY`, `MAIL_FROM`,
 `AGENTACK_INTERNAL_SECRET` and (for Resend) `RESEND_API_KEY` are all set. Otherwise HTTP

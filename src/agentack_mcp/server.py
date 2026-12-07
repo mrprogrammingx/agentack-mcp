@@ -672,6 +672,7 @@ def _transport_security(allowed_hosts: list[str] | None, bind_host: str) -> Tran
 
 PROTECTED_RESOURCE_PATHS = ("/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp")
 AUTHORIZATION_SERVER_PATH = "/.well-known/oauth-authorization-server"
+OPENAI_CHALLENGE_PATH = "/.well-known/openai-apps-challenge"
 
 
 def _replace_discovery_routes(app: Starlette, provider: AgenTackOAuthProvider) -> None:
@@ -719,6 +720,7 @@ def http_app(
     allowed_hosts: list[str] | None = None,
     bind_host: str = "127.0.0.1",
     oauth: tuple[AgenTackOAuthProvider, SignIn] | None = None,
+    openai_challenge: str = "",
 ) -> Starlette:
     """The Streamable HTTP app, served at /mcp. Stateless: every request stands alone.
 
@@ -729,6 +731,9 @@ def http_app(
     With `oauth` (from build_oauth), the app is also an OAuth authorization server with
     email magic-link sign-in, and /mcp needs a Bearer: an access token or a raw key.
     Without it, /mcp works as before OAuth existed: the tool reads the caller's raw key.
+
+    With `openai_challenge`, that token is served as plain text at OPENAI_CHALLENGE_PATH,
+    which is how OpenAI's plugin portal checks who controls the host.
     """
     security = _transport_security(allowed_hosts, bind_host)
     provider, signin = oauth if oauth else (None, None)
@@ -745,6 +750,12 @@ def http_app(
         app.router.routes.extend(signin.routes())
         _replace_discovery_routes(app, provider)
         app.add_middleware(_RegistrationLimit, provider=provider)
+    if openai_challenge:
+
+        async def challenge(request: Request) -> Response:
+            return PlainTextResponse(openai_challenge, headers={"Cache-Control": "no-store"})
+
+        app.router.routes.append(Route(OPENAI_CHALLENGE_PATH, endpoint=challenge, methods=["GET"]))
     app.add_middleware(_NoGetStream, security=TransportSecurityMiddleware(security))
     return app
 
@@ -819,6 +830,7 @@ def main(argv: list[str] | None = None) -> None:
         parser.error(f"{API_URL_ENV} is required")
     try:
         config, missing = load_oauth_config()
+        openai_challenge = oauth_config.load_openai_challenge()
     except ConfigError as exc:
         parser.error(str(exc))
     allowed = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
@@ -838,9 +850,12 @@ def main(argv: list[str] | None = None) -> None:
         if not allowed:
             allowed = [config.public_url.split("://", 1)[1]]
         logger.info("OAuth sign-in is on: issuer %s, mail via %s", config.public_url, config.mail_backend)
+        if config.reviewer_email:
+            logger.info("Reviewer password sign-in is on")
 
     # uvicorn's access log has the method, path (query dropped) and status, never headers.
-    uvicorn.run(http_app(allowed, args.host, oauth), host=args.host, port=args.port, log_level="info", log_config=log_config)
+    app = http_app(allowed, args.host, oauth, openai_challenge)
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info", log_config=log_config)
 
 
 if __name__ == "__main__":

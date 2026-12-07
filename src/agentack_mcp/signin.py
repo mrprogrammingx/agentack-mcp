@@ -46,6 +46,12 @@ sign-in page). Without that, anyone could start a sign-in from their own client 
 someone else's address, and the owner's click on a genuine email would hand the attacker
 a token.
 
+App-directory reviewers can't open a magic link. With MCP_REVIEWER_EMAIL and
+MCP_REVIEWER_PASSWORD set, the sign-in page links to GET /auth/review, and POST /auth/review
+signs in to that one account with its password. No other account has a password, a wrong
+email and a wrong password get the same answer, and attempts are limited per IP. Without the
+settings both routes answer 404.
+
 Pages: server-rendered, no inline scripts (the one script is served from /auth/login.js
 and allowed by script-src 'self' only on the "Check your email" page), no third-party
 anything, strict CSP, a CSRF token on
@@ -55,6 +61,7 @@ every form, Cache-Control: no-store, Referrer-Policy: no-referrer.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import html
 import ipaddress
 import json
@@ -62,7 +69,7 @@ import logging
 import re
 from collections.abc import Mapping
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from mcp.server.auth.provider import construct_redirect_uri
 from starlette.requests import Request
@@ -86,6 +93,7 @@ logger = logging.getLogger("agentack_mcp.signin")
 LINK_TTL = 15 * 60
 LINKS_PER_EMAIL_PER_HOUR = 3
 LINKS_PER_IP_PER_HOUR = 10
+REVIEWS_PER_IP_PER_HOUR = 10
 HOUR = 3600
 COOKIE = "ap_signin"
 PENDING_COOKIE = "ap_pending"
@@ -119,7 +127,7 @@ a.button { display: block; margin-top: 1rem; padding: .65rem; text-align: center
   background: var(--accent); color: #fff; text-decoration: none; }
 a.button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
 label { display: block; font-weight: 600; margin: 1rem 0 .35rem; }
-input[type=email] { width: 100%; padding: .6rem .7rem; font: inherit; border: 1px solid var(--muted); border-radius: 8px;
+input[type=email], input[type=password] { width: 100%; padding: .6rem .7rem; font: inherit; border: 1px solid var(--muted); border-radius: 8px;
   background: var(--bg); color: var(--fg); }
 button { margin-top: 1rem; width: 100%; padding: .65rem; font: inherit; font-weight: 600; border: 0; border-radius: 8px;
   background: var(--accent); color: #fff; cursor: pointer; }
@@ -292,6 +300,10 @@ def too_many() -> Response:
     return notice("Too many sign-in emails", "Please wait an hour and try again.", 429)
 
 
+def too_many_attempts() -> Response:
+    return notice("Too many attempts", "Please wait an hour and try again.", 429)
+
+
 SIGNED_IN_ELSEWHERE = "You're signed in. Go back to the tab where you started; you can close this one."
 
 
@@ -336,6 +348,8 @@ class SignIn:
             Route("/auth/login/finish", self.finish, methods=["GET"]),
             Route("/auth/login/continue", self.continue_page, methods=["GET"]),
             Route("/auth/login/continue", self.continue_submit, methods=["POST"]),
+            Route("/auth/review", self.review_page, methods=["GET"]),
+            Route("/auth/review", self.review_submit, methods=["POST"]),
             Route("/auth/verify", self.verify_page, methods=["GET"]),
             Route("/auth/verify", self.verify_submit, methods=["POST"]),
         ]
@@ -413,6 +427,11 @@ class SignIn:
             "<p class=\"muted\">No password: we email you a link that works once, for 15 minutes. "
             "Your email is used only to sign you in.</p>"
         )
+        if self.config.reviewer_email:
+            body += (
+                f"<p class=\"muted\"><a href=\"/auth/review?request={_e(quote(handle, safe=''))}\">"
+                "App reviewer? Sign in with a password</a></p>"
+            )
         return self._cookie(page("Sign in", body, status=status), browser)
 
     async def login_page(self, request: Request) -> Response:
@@ -492,6 +511,88 @@ class SignIn:
         )
         return response
 
+    # The reviewer account (MCP_REVIEWER_EMAIL, MCP_REVIEWER_PASSWORD)
+
+    def _review_form(self, handle: str, browser: str, name: str, host: str, error: str = "", status: int = 200) -> Response:
+        csrf = self.crypto.csrf_token("review", handle, browser)
+        error_html = f"<p class=\"error\" role=\"alert\">{_e(error)}</p>" if error else ""
+        body = (
+            "<h1>Reviewer sign-in</h1>"
+            f"<p><strong>{_e(name)}</strong> will publish websites with the AgenTack demo account.</p>"
+            f"<p class=\"muted\">You'll return to {_e(host)} afterwards.</p>"
+            f"{error_html}"
+            "<form method=\"post\" action=\"/auth/review\">"
+            f"<input type=\"hidden\" name=\"request\" value=\"{_e(handle)}\">"
+            f"<input type=\"hidden\" name=\"csrf\" value=\"{_e(csrf)}\">"
+            "<label for=\"email\">Email</label>"
+            "<input id=\"email\" name=\"email\" type=\"email\" autocomplete=\"username\" required maxlength=\"254\" autofocus>"
+            "<label for=\"password\">Password</label>"
+            "<input id=\"password\" name=\"password\" type=\"password\" autocomplete=\"current-password\" required>"
+            "<button type=\"submit\">Sign in</button>"
+            "</form>"
+            "<p class=\"muted\">Only for app reviewers with the demo account's password. "
+            f"<a href=\"/auth/login?request={_e(quote(handle, safe=''))}\">Sign in with an email link instead</a></p>"
+        )
+        return self._cookie(page("Reviewer sign-in", body, status=status), browser)
+
+    async def review_page(self, request: Request) -> Response:
+        if not self.config.reviewer_email:
+            return notice("Page not found", START_AGAIN, 404)
+        handle = request.query_params.get("request", "")
+        row = self._pending(handle) if handle else None
+        if row is None:
+            return expired_request()
+        browser = request.cookies.get(COOKIE) or random_token()
+        name, host = await self._client_label(row["client_id"], json.loads(row["params_json"])["redirect_uri"])
+        return self._review_form(handle, browser, name, host)
+
+    def _is_reviewer(self, email_raw: str, password: str) -> bool:
+        """Both values are always compared, as fixed-length HMACs, so timing tells nothing."""
+        expected = (self.config.reviewer_email, self.config.reviewer_password)
+        if not all(expected):
+            return False
+        email_ok = hmac.compare_digest(
+            self.crypto.mac("email", email_raw.strip().lower()), self.crypto.mac("email", expected[0])
+        )
+        password_ok = hmac.compare_digest(
+            self.crypto.mac("reviewer-password", password.strip()), self.crypto.mac("reviewer-password", expected[1])
+        )
+        return email_ok and password_ok
+
+    async def review_submit(self, request: Request) -> Response:
+        if not self.config.reviewer_email:
+            return notice("Page not found", START_AGAIN, 404)
+        form = await self._form(request)
+        if form is None:
+            return bad_form()
+        handle, email_raw, password, csrf = (str(form.get(k) or "") for k in ("request", "email", "password", "csrf"))
+        browser = request.cookies.get(COOKIE, "")
+        if not browser or not self.crypto.check_csrf(csrf, "review", handle, browser):
+            return bad_form()
+        row = self._pending(handle)
+        if row is None:
+            return expired_request()
+        now = self.provider.now()
+        if not self.store.hit("review-ip", self._ip_hash(request), now, HOUR, REVIEWS_PER_IP_PER_HOUR):
+            return too_many_attempts()
+        params = json.loads(row["params_json"])
+        if not self._is_reviewer(email_raw, password):
+            logger.warning("reviewer sign-in refused")
+            name, host = await self._client_label(row["client_id"], params["redirect_uri"])
+            return self._review_form(handle, browser, name, host, "That email and password don't match.", 401)
+        with self.store.write() as conn:
+            claimed = conn.execute(
+                "UPDATE pending_auth SET used_at = ? WHERE handle_hash = ? AND used_at IS NULL AND expires_at > ?",
+                (now, row["handle_hash"], now),
+            ).rowcount
+        if claimed != 1:
+            return expired_request()
+        email = self.config.reviewer_email
+        account = await self._account_or_notice(email, self.crypto.mac("email", email))
+        if isinstance(account, Response):
+            return account
+        return await self._signed_in_here(row["client_id"], account, params)
+
     def _link(self, token: str) -> Any:
         return self.store.one(
             "SELECT * FROM magic_links WHERE token_hash = ? AND used_at IS NULL AND expires_at > ?",
@@ -567,13 +668,9 @@ class SignIn:
             if pending is None:
                 return expired_request()
             conn.execute("UPDATE pending_auth SET used_at = ? WHERE handle_hash = ?", (now, link["pending_hash"]))
-        try:
-            account_id = await self._account(email, link["email_hash"])
-        except AccountKeyError as exc:
-            logger.error("sign-in could not get the account key: %s", exc.code)
-            if exc.code == "key_revoked":
-                return notice("This account is disabled", "Its key was revoked. Contact the AgenTack operator.", 403)
-            return notice("Sign-in couldn't be finished", f"AgenTack didn't answer. {START_AGAIN}", 502)
+        account_id = await self._account_or_notice(email, link["email_hash"])
+        if isinstance(account_id, Response):
+            return account_id
         now = self.provider.now()
         with self.store.write() as conn:
             conn.execute(
@@ -724,6 +821,16 @@ class SignIn:
         except Exception:  # never let the extra line break sign-in
             logger.warning("signed-in page without limits: unexpected error")
             return None
+
+    async def _account_or_notice(self, email: str, email_hash: str) -> int | Response:
+        """The account's id, or the page to show when AgenTack gives no key for it."""
+        try:
+            return await self._account(email, email_hash)
+        except AccountKeyError as exc:
+            logger.error("sign-in could not get the account key: %s", exc.code)
+            if exc.code == "key_revoked":
+                return notice("This account is disabled", "Its key was revoked. Contact the AgenTack operator.", 403)
+            return notice("Sign-in couldn't be finished", f"AgenTack didn't answer. {START_AGAIN}", 502)
 
     async def _account(self, email: str, email_hash: str) -> int:
         """The account's id, with a usable AgenTack key stored. A stored key is reused; a

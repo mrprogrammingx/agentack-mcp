@@ -24,6 +24,10 @@ INTERNAL_URL_ENV = "AGENTACK_INTERNAL_URL"
 INTERNAL_SECRET_ENV = "AGENTACK_INTERNAL_SECRET"
 CLIENT_IP_HEADER_ENV = "MCP_CLIENT_IP_HEADER"
 MAIL_BACKEND_ENV = "MCP_MAIL_BACKEND"
+REVIEWER_EMAIL_ENV = "MCP_REVIEWER_EMAIL"
+REVIEWER_PASSWORD_ENV = "MCP_REVIEWER_PASSWORD"
+OPENAI_CHALLENGE_ENV = "MCP_OPENAI_CHALLENGE"
+MIN_REVIEWER_PASSWORD = 20
 
 # Any of these set means the operator meant to turn OAuth on.
 OAUTH_SETTINGS = (PUBLIC_URL_ENV, ENCRYPTION_KEY_ENV, RESEND_KEY_ENV, MAIL_FROM_ENV, INTERNAL_SECRET_ENV)
@@ -48,6 +52,9 @@ class OAuthConfig:
     mail_backend: str = "resend"  # or "console" (loopback public URL only)
     resend_api_key: str = field(default="", repr=False)
     client_ip_header: str = ""
+    # One demo account that app-directory reviewers open with a password. Both empty: off.
+    reviewer_email: str = field(default="", repr=False)
+    reviewer_password: str = field(default="", repr=False)
 
     @property
     def resource_url(self) -> str:
@@ -87,6 +94,29 @@ def is_loopback_url(url: str) -> bool:
     return urlsplit(url).hostname in LOOPBACK_HOSTS
 
 
+def _reviewer(email_raw: str, password: str) -> tuple[str, str]:
+    from agentack_mcp.signin import normalize_email  # signin imports this module through oauth
+
+    if not email_raw and not password:
+        return "", ""
+    if not email_raw or not password:
+        raise ConfigError(f"set both {REVIEWER_EMAIL_ENV} and {REVIEWER_PASSWORD_ENV}, or neither")
+    email = normalize_email(email_raw)
+    if email is None:
+        raise ConfigError(f"{REVIEWER_EMAIL_ENV} must be an email address")
+    if len(password) < MIN_REVIEWER_PASSWORD:
+        raise ConfigError(f"{REVIEWER_PASSWORD_ENV} must have at least {MIN_REVIEWER_PASSWORD} characters (try: openssl rand -hex 16)")
+    return email, password
+
+
+def load_openai_challenge(env: dict[str, str] | None = None) -> str:
+    """The domain-verification token from OpenAI's plugin portal, or "". It is public."""
+    token = getenv(OPENAI_CHALLENGE_ENV, "", env)
+    if not token.isascii() or not token.isprintable() or " " in token:
+        raise ConfigError(f"{OPENAI_CHALLENGE_ENV} must be the one token the portal shows")
+    return token
+
+
 def load_oauth_config(env: dict[str, str] | None = None) -> tuple[OAuthConfig | None, list[str]]:
     """(config, missing setting names). config is None when any required setting is missing.
     Raises ConfigError when a setting is present but invalid."""
@@ -108,6 +138,7 @@ def load_oauth_config(env: dict[str, str] | None = None) -> tuple[OAuthConfig | 
     internal_url = get(INTERNAL_URL_ENV, DEFAULT_INTERNAL_URL).rstrip("/")
     if urlsplit(internal_url).scheme not in ("http", "https"):
         raise ConfigError(f"{INTERNAL_URL_ENV} must be an http(s) URL")
+    reviewer_email, reviewer_password = _reviewer(get(REVIEWER_EMAIL_ENV), get(REVIEWER_PASSWORD_ENV))
     return (
         OAuthConfig(
             public_url=public_url,
@@ -119,6 +150,8 @@ def load_oauth_config(env: dict[str, str] | None = None) -> tuple[OAuthConfig | 
             mail_backend=backend,
             resend_api_key=get(RESEND_KEY_ENV),
             client_ip_header=get(CLIENT_IP_HEADER_ENV),
+            reviewer_email=reviewer_email,
+            reviewer_password=reviewer_password,
         ),
         [],
     )
