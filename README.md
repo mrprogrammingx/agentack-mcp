@@ -6,9 +6,10 @@
 [![agentack-mcp MCP server – tools and quality score on Glama](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp)
 [![M8ven Score](https://m8ven.ai/badge/mcp/mrprogrammingx-agentack-mcp-vjctny?v=7c5fc93ccdbf6762d88837a0574577b1)](https://m8ven.ai/mcp/mrprogrammingx-agentack-mcp-vjctny?s=readme)
 
-A small [MCP](https://modelcontextprotocol.io) server that lets an AI assistant publish a
-static website through the [AgenTack](https://agentack.app) API
-([source](https://github.com/mrprogrammingx/agentack)).
+An [MCP](https://modelcontextprotocol.io) server for [AgenTack](https://agentack.app)
+([source](https://github.com/mrprogrammingx/agentack)), a service that hosts web pages and
+static sites. Ask your AI app to put a page online and it answers with a public link; it can
+also change, rename, list and delete your sites.
 
 AgenTack is the service: it stores and serves static sites behind an HTTP API
 (`POST /v1/sites`), and its dashboard is at [agentack.app](https://agentack.app). This
@@ -22,8 +23,9 @@ key's limits and usage.
   their own key as an `Authorization: Bearer` header, or signs in with an email magic link
   over OAuth). See [Hosted mode](#hosted-mode-http).
 - Eight tools:
-  - `create_website(files, name)`, where each file is `{path, content, encoding}` and
-    `encoding` is `"utf8"` (default) or `"base64"`. `name` is optional (see
+  - `create_website(files, name)`: puts a new site online and returns its public link.
+    Every call makes another site; `update_website` changes an existing one. Each file is
+    `{path, content, encoding}`, where `encoding` is `"utf8"` (default) or `"base64"`. `name` is optional (see
     [Site names](#site-names)): without one, AgenTack names the site after the page's
     `<title>`.
   - `rename_website(site, new_name)`: `site` is the site's id, its current name or its
@@ -51,7 +53,7 @@ key's limits and usage.
     Trial rules apply (no scripts; allowed file types: css, html, ...).
     This key has the free-trial limits. To have them lifted, email help@example.com.
     ```
-- The tool description tells the model the AgenTack limits and sandbox rules, so it
+- The tool descriptions tell the model the AgenTack limits and sandbox rules, so it
   writes a valid site on the first try.
 - No client-side validation beyond "files is a non-empty list": AgenTack is the single
   source of truth. Its errors come back to the model as tool errors made of the error code and
@@ -178,7 +180,7 @@ Configuration is read from the environment only:
 | `AGENTACK_API_URL` | `http://localhost:8000` | Base URL, no trailing slash |
 | `AGENTACK_API_KEY` | `ap_...`                | Bearer key                  |
 
-If either is missing, the tool returns a clear error (the server still starts). The key is
+If either is missing, the tools return a clear error (the server still starts). The key is
 never logged or returned.
 
 Run the server (it speaks MCP over stdin/stdout, so you normally let your MCP client
@@ -273,8 +275,8 @@ To run it locally instead, in `~/.gemini/settings.json` (or `.gemini/settings.js
 responses) and a health check at `/healthz`. It is meant to run next to AgenTack, so
 users can add it by URL instead of installing anything.
 
-- **Each caller's own key.** The tool reads the key from the request's
-  `Authorization: Bearer` header (followed by the caller's AgenTack key) and forwards it to the API. The server
+- **Each caller's own key.** The tools read the key from the request's
+  `Authorization: Bearer` header (followed by the caller's AgenTack key) and forward it to the API. The server
   has no key of its own: it refuses to start in `--http` mode if `AGENTACK_API_KEY` is
   set, so nobody can ever publish with a shared key.
 - **Or OAuth sign-in** (optional, see [OAuth vs raw key](#oauth-vs-raw-key)): with the
@@ -389,8 +391,8 @@ The menus move from time to time; look for "custom connector" or "MCP server".
 The app opens a sign-in page: "**Your app** will publish websites with your AgenTack
 account", and an email field. You get an email "Sign in to AgenTack" with a link that
 works once, for 15 minutes, **in the same browser**. Open it, choose **Sign in**, and a
-"You're signed in" page shows your key's limits (for example "This key can publish up to
-3 sites (trial rules apply)"), then continues to the app after 3 seconds, or at once with
+"You're signed in" page shows your account's limits (for example "Your account can have up to
+3 sites (free-account rules apply)"), then continues to the app after 3 seconds, or at once with
 **Continue**. There is no password. Keys made by sign-in start with the free-trial limits;
 ask the assistant for your account status to see them, and how to have them lifted.
 
@@ -503,16 +505,19 @@ name (`k3vq7m2xw4tpa5re`) and addresses on another deployment work the same way.
   `rate_limited: ...` (with a Retry-After header: the number of seconds to wait). The other errors are the three
   name errors, `site_not_found` and `unauthorized`.
 
-## AgenTack rules the tool description passes on
+## AgenTack rules the tool descriptions pass on
 
 - `index.html` is required at the root.
-- Allowed extensions: html, css, js, svg, png, jpg, jpeg, webp, ico, txt, json.
+- Allowed extensions: html, css, js, json, txt, svg, png, jpg, jpeg, webp, gif, avif, ico,
+  woff2, woff, ttf, otf, mp4, webm.
 - At most 100 files per site, 1 MiB per file after decoding, 5 MiB per request, 10 sites
   per key. These are the standard limits; a trial or kept key has lower ones, which
-  `account_status` reports (nothing here hard-codes them).
-- Sites run in a sandbox with an opaque origin: only classic `<script src>` works; no ES
-  modules, no fetching the site's own files, no localStorage, no cookies, and no
-  external network resources.
+  `account_status` reports, and no JavaScript, forms, iframes, SVG files or video.
+- Sites run in a sandbox with an opaque origin: classic scripts run, inline or from a file;
+  ES modules, fetch and CSS fonts can't load the site's own files; no localStorage,
+  sessionStorage or cookies.
+- Images, stylesheets and web fonts from other https addresses load. Remote scripts, and
+  APIs that allow any origin (CORS), work with standard keys only.
 
 ## Out of scope (for now)
 

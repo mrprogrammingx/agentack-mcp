@@ -48,6 +48,10 @@ class AgenTackNetworkError(AgenTackError):
     """The API could not be reached, or did not answer in time."""
 
 
+class AgenTackTimeoutError(AgenTackNetworkError):
+    """The API did not answer in time. A write may still have happened."""
+
+
 @dataclass(frozen=True)
 class Site:
     id: str
@@ -96,7 +100,7 @@ class AgenTackClient:
                     json=json,
                 )
         except httpx.TimeoutException as exc:
-            raise AgenTackNetworkError(
+            raise AgenTackTimeoutError(
                 f"timeout: AgenTack API at {self.api_url} did not answer within {self.timeout:g} s"
             ) from exc
         except httpx.HTTPError as exc:
@@ -246,9 +250,9 @@ def account_limits_line(account: dict[str, Any]) -> str | None:
     if limit is None:
         return None
     noun = "site" if limit == 1 else "sites"
-    line = f"This key can publish up to {limit} {noun}"
-    line += " (trial rules apply)." if _has_trial_rules(account) else "."
-    return line + " Ask the account tool anytime."
+    line = f"Your account can have up to {limit} {noun}"
+    line += " (free-account rules apply)." if _has_trial_rules(account) else "."
+    return line + " Ask your AI app for your AgenTack account status anytime."
 
 
 def _api_error(response: httpx.Response, api_url: str) -> AgenTackAPIError:

@@ -44,7 +44,8 @@ def test_tool_is_listed_with_limits_and_sandbox_rules():
     tools = asyncio.run(run()).tools
     assert [t.name for t in tools] == ["create_website", "rename_website", "update_website", "delete_website", "list_websites", "get_website", "check_site_name", "account_status"]
     description = tools[0].description
-    for needle in ("index.html", "100 files", "1 MiB", "5 MiB", "10 sites", "webp", "ES modules", "localStorage"):
+    for needle in ("index.html", "100 files", "1 MiB", "5 MiB", "10 sites", "webp", "woff2", "mp4", "ES modules", "localStorage",
+                   "other https addresses", "unsupported_media_type", "too_many_files"):
         assert needle in description
     assert "account_status" in description
 
@@ -142,6 +143,8 @@ def test_timeout_is_a_tool_error(env):
 
     assert result.is_error
     assert text.startswith("timeout:") and "30 s" in text
+    # The site may exist although the answer never came: a blind retry would publish a duplicate.
+    assert text.endswith("The site may already be online; list_websites shows it.")
     assert_no_key(result, text)
 
 
@@ -317,8 +320,10 @@ def test_create_website_name_is_optional_and_described():
 
     tool = {t.name: t for t in asyncio.run(run()).tools}["create_website"]
     assert tool.input_schema["required"] == ["files"]
-    assert "title tag" in tool.input_schema["properties"]["name"]["description"]
-    for needle in ("`name`", "3 to 30", "title tag", "random", "name_unavailable", "name_not_allowed", "rename_website"):
+    name = tool.input_schema["properties"]["name"]["description"]
+    for needle in ("Optional", "3 to 30", "title tag", "-2 to -9", "random"):
+        assert needle in name
+    for needle in ("name_invalid", "name_unavailable", "name_not_allowed"):
         assert needle in tool.description
 
 
@@ -375,6 +380,7 @@ def test_create_website_name_errors_are_passed_through(env, status_code, code, m
 
 @respx.mock
 def test_create_website_name_unavailable_adds_the_suggestion(env):
+    respx.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": []}))  # not an own site
     respx.post(f"{API_URL}/v1/sites").mock(return_value=api_error(409, "name_unavailable", "That site name is not available."))
     check = respx.get(f"{API_URL}/v1/names/my-cafe").mock(
         return_value=httpx.Response(200, json={"name": "my-cafe", "available": False, "suggestion": "my-cafe-2"})
@@ -397,6 +403,7 @@ def test_create_website_name_unavailable_adds_the_suggestion(env):
     ],
 )
 def test_create_website_name_unavailable_without_a_suggestion(env, check_response):
+    respx.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": []}))  # not an own site
     respx.post(f"{API_URL}/v1/sites").mock(return_value=api_error(409, "name_unavailable", "That site name is not available."))
     respx.get(f"{API_URL}/v1/names/my-cafe").mock(return_value=check_response)
 
@@ -736,7 +743,10 @@ def test_update_and_get_descriptions_say_contents_are_not_returned():
     for needle in ("replaces the whole site", "only the files sent", "removed", "not their contents", "account_status"):
         assert needle in update
     assert "never file contents" in tools["get_website"].description
-    assert tools["update_website"].input_schema["properties"]["files"] == tools["create_website"].input_schema["properties"]["files"]
+    update_files = tools["update_website"].input_schema["properties"]["files"]
+    create_files = tools["create_website"].input_schema["properties"]["files"]
+    assert update_files["items"] == create_files["items"]
+    assert "Files left out are removed" in update_files["description"]
     assert "permanent" in tools["delete_website"].description
 
 
@@ -754,3 +764,82 @@ def test_descriptions_state_facts_not_instructions():
         for text in texts:
             for phrase in banned:
                 assert phrase.lower() not in text.lower(), (tool.name, phrase)
+
+
+def test_first_paragraphs_separate_a_new_site_from_a_changed_one():
+    """Some clients cut long texts, so what a tool does and when it applies comes first."""
+
+    async def run():
+        async with Client(mcp) as client:
+            return await client.list_tools()
+
+    tools = {t.name: t for t in asyncio.run(run()).tools}
+    first = {name: " ".join(t.description.split("\n\n")[0].split()) for name, t in tools.items()}
+    for needle in ("web page", "online", "first time", "public link", "another site", "list_websites", "update_website"):
+        assert needle in first["create_website"]
+    for needle in ("already on AgenTack", "keeps its address"):
+        assert needle in first["update_website"]
+    for name, tool in tools.items():
+        assert len(tool.description) <= 2048, name  # Claude Code cuts longer descriptions
+        for parameter, schema in (tool.input_schema.get("properties") or {}).items():
+            assert schema.get("description"), (name, parameter)
+
+
+def test_update_timeout_says_the_update_may_be_online(env, respx_mock):
+    respx_mock.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": MY_SITES}))
+    respx_mock.put(f"{API_URL}/v1/sites/s_1").mock(side_effect=httpx.ReadTimeout("slow"))
+    result, text = call({"site": "coffee", "files": [{"path": "index.html", "content": "x"}]}, tool="update_website")
+    assert result.is_error and text.startswith("timeout:")
+    assert text.endswith("The update may already be online; get_website shows the site's version.")
+
+
+def test_site_not_found_says_where_the_sites_are(env, respx_mock):
+    respx_mock.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": MY_SITES}))
+    result, text = call({"site": "nope"}, tool="get_website")
+    assert result.is_error and text.startswith("site_not_found:") and "list_websites" in text
+
+
+PAGE = [{"path": "index.html", "content": "x"}]
+
+
+def test_create_with_the_name_of_an_own_site_names_that_site(env, respx_mock):
+    respx_mock.post(f"{API_URL}/v1/sites").mock(return_value=api_error(409, "name_unavailable", "Not available."))
+    respx_mock.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": MY_SITES}))
+    result, text = call({"files": PAGE, "name": "Coffee"})
+    assert result.is_error and text.startswith("name_unavailable: coffee is already one of this account's sites")
+    assert "https://coffee.agentack.site/" in text and "update_website" in text and "Suggestion" not in text
+
+
+@pytest.mark.parametrize(
+    ("slug", "noted"), [("coffee-2", True), ("coffee", False), ("juice-2", False), ("coffee-corner", False)]
+)
+@respx.mock(assert_all_called=False)
+def test_create_says_when_the_numbered_name_is_next_to_an_own_site(respx_mock, env, slug, noted):
+    created = {"id": "s_9", "slug": slug, "url": f"https://{slug}.agentack.site/", "version": 1}
+    respx_mock.post(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(201, json=created))
+    respx_mock.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": MY_SITES}))
+    result, text = call({"files": PAGE})
+    assert not result.is_error and text.startswith(f"Published: https://{slug}.agentack.site/")
+    assert ("(https://coffee.agentack.site/) is also online" in text) is noted
+
+
+def test_create_still_succeeds_when_the_extra_lookup_fails(env, respx_mock):
+    created = {"id": "s_9", "slug": "coffee-2", "url": "https://coffee-2.agentack.site/", "version": 1}
+    respx_mock.post(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(201, json=created))
+    respx_mock.get(f"{API_URL}/v1/sites").mock(side_effect=httpx.ConnectError("down"))
+    result, text = call({"files": PAGE})
+    assert not result.is_error and text.endswith("version: 1")
+
+
+def test_create_does_not_wait_for_a_slow_extra_lookup(env, respx_mock, monkeypatch):
+    monkeypatch.setattr("agentack_mcp.server.OWN_SITE_LOOKUP_TIMEOUT", 0.01)
+
+    async def slow(request):
+        await asyncio.sleep(5)
+        return httpx.Response(200, json={"sites": MY_SITES})
+
+    created = {"id": "s_9", "slug": "coffee-2", "url": "https://coffee-2.agentack.site/", "version": 1}
+    respx_mock.post(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(201, json=created))
+    respx_mock.get(f"{API_URL}/v1/sites").mock(side_effect=slow)
+    result, text = call({"files": PAGE})
+    assert not result.is_error and text.endswith("version: 1")

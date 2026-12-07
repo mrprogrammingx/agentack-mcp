@@ -10,10 +10,12 @@ magic link and sends an OAuth access token instead.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import copy
 import logging
 import logging.config
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -41,6 +43,7 @@ from agentack_mcp.client import (
     AgenTackAPIError,
     AgenTackClient,
     AgenTackError,
+    AgenTackTimeoutError,
     account_summary,
 )
 from agentack_mcp.config import ConfigError, OAuthConfig, load_oauth_config
@@ -58,120 +61,122 @@ NAME_RULES = (
     'ending with a letter or a digit, no "--"'
 )
 
-CREATE_WEBSITE_DESCRIPTION = f"""\
-Publishes a static website on AgenTack and returns its public URL, id, name and version.
+CREATE_WEBSITE_DESCRIPTION = """\
+Puts a web page or static website online on AgenTack for the first time and returns its
+public link, which anyone can open and share, with its id, name and version. Every call
+hosts another site at a new address, even if an earlier version of the page is already
+online: `list_websites` shows the sites that exist, and `update_website` publishes a
+changed version at the same address.
 
-`files` holds every file of the site. Each file has a `path` (relative, e.g.
-"index.html" or "css/style.css"), its `content`, and an `encoding`: "utf8" for text
-files (the default) or "base64" for binary files such as images.
+Only static files are served: no server code, databases or build steps.
 
-`name` (optional) is the site's name, which is part of its address: {NAME_RULES}.
-Without a name, AgenTack names the site after the page's title tag (or its first h1
-heading), adding -2 to -9 if that is taken, else a random readable name like
-calm-river-4821. Free trial keys always get a random name and can't choose one. The
-returned URL is the site's address; it is not always the name plus a fixed domain.
-`rename_website` changes the name later.
-
-Limits (the API rejects anything else):
+Limits of a standard account:
 - `index.html` is required at the root.
-- Allowed extensions: html, css, js, svg, png, jpg, jpeg, webp, ico, txt, json.
-- At most 100 files per site, 1 MiB per file after decoding, 5 MiB per request.
-- At most 10 sites per API key.
-These are the standard limits. A key can have lower ones (free trial keys: fewer sites,
-files and file types, no scripts). `account_status` reports this key's limits and usage.
+- At most 100 files per site, 1 MiB per file after decoding, 5 MiB per request, 10 sites.
+- File types: html, css, js, json, txt, svg, png, jpg, jpeg, webp, gif, avif, ico, woff2,
+  woff, ttf, otf, mp4, webm.
+Free accounts (trial and kept keys) have lower limits and no JavaScript, forms, iframes,
+SVG files or video. A trial key's sites are removed when it expires. `account_status`
+reports this account's limits and usage.
 
-Sandbox rules (sites are served in a sandbox with an opaque origin):
-- Only classic script tags with a src attribute run. ES modules (`type="module"`,
-  `import`) don't.
-- Fetch and XHR of the site's own files fail; data inlined in a JS file or the HTML works.
+Sandbox rules:
+- Scripts run inline or from a file. ES modules can't load from the site's own files.
+- Fetch and XHR of the site's own files fail; data inlined in the HTML or JS works.
+- Uploaded font files don't load from CSS; web fonts and data URL fonts do.
 - localStorage, sessionStorage and cookies are unavailable.
-- External network resources (CDNs, web fonts, remote images, APIs) don't load; only
-  files in the site, or inlined content, do.
+- Images, styles and fonts from other https addresses load. Remote scripts, and APIs that
+  allow any origin (CORS), work on standard accounts only.
 
-On an error the tool returns the API's error code and message, such as
-`index_missing: index.html is required at the root`. Other codes include path_invalid,
-payload_too_large, validation_error, trial_limit and site_limit_reached (the key's
-limits, which `account_status` reports), name_invalid (the message states the rules),
-name_unavailable (taken, reserved or recently released; the error names an available
-suggestion) and name_not_allowed (free trial keys can't choose a name).
+Errors are a code and a message, such as `index_missing: index.html is required at the
+root`. Other codes: path_invalid, unsupported_media_type (file type), too_many_files,
+payload_too_large, bad_request, validation_error, trial_limit and site_limit_reached (limits
+`account_status` reports), name_invalid, name_unavailable (with an available suggestion,
+or the account's own site that has the name), name_not_allowed (trial key), unauthorized, key_expired. After a timeout the site may
+already be online; `list_websites` shows it.
 """
 
 RENAME_WEBSITE_DESCRIPTION = f"""\
-Renames one of this key's AgenTack sites, which changes its address, and returns the new
-URL, id, name and version.
+Changes the web address (URL) of one of this account's AgenTack sites by giving the site a
+new name, and returns the new URL, id, name and version. The pages stay as they are: a
+title or heading shown on the page is part of the files, which `update_website` replaces.
 
 `site` is the site's id, its current name, or its current URL. `new_name` is the new
 name: {NAME_RULES}. The old address redirects (301) to the new one for 90 days. A site
-can be renamed at most 5 times in 24 hours, and free trial keys can't rename.
+can be renamed at most 5 times in 24 hours, and trial keys can't rename.
 
 On an error the tool returns the API's error code and message, such as
-`name_invalid: The name must be 3 to 30 characters`. The codes are name_invalid,
-name_unavailable (the error names an available suggestion), name_not_allowed (free trial
-key), site_not_found, unauthorized, and rate_limited (with a Retry-After header: the
-number of seconds until the next rename is allowed).
+`name_invalid: A site name is 3 to 30 characters`. Other codes include name_unavailable
+(the error names an available suggestion), name_not_allowed (trial key), site_not_found,
+unauthorized, key_expired and rate_limited (the message ends with Retry-After: the number
+of seconds until the next rename is allowed).
 """
 
 OLD_ADDRESS_REDIRECT_DAYS = 90
 NAME_HOLD_DAYS = 90
 
-SITE_FIELD = "The site's id, its current name, or its current URL."
+SITE_FIELD = (
+    'Which of the account\'s sites: its id, its current name (e.g. "coffee-corner"), or its full current URL '
+    '(e.g. "https://coffee-corner.agentack.site/"). list_websites returns the names and URLs.'
+)
 
 UPDATE_WEBSITE_DESCRIPTION = """\
-Replaces every file of one of this key's AgenTack sites with a new version and returns
-the URL, id, name and new version. The address stays the same and the version number
-goes up by one.
+Puts a changed version of a website that is already on AgenTack online, such as corrected
+text, a new design or other images. It replaces all the site's files, keeps its address,
+raises its version number by one, and returns the URL, id, name and new version.
 
 `site` is the site's id, its current name, or its current URL. `files` has exactly the
 same shape as in `create_website`: each file has a `path`, its `content`, and an
 `encoding` ("utf8" or "base64").
 
 The update replaces the whole site: the new version holds only the files sent, and any
-file not sent is removed. `get_website` returns a site's file paths and sizes but not
-their contents, so an edit needs the full files from when the site was published, or
-rebuilt ones.
+file not sent is removed. The previous version isn't kept. `get_website` returns a site's
+file paths and sizes but not their contents, so an edit needs the full files from when the
+site was published, or rebuilt ones.
 
 The same limits and sandbox rules as `create_website` apply (index.html at the root, the
-allowed file types, files and sizes). Updates count toward the key's update limit, which
-depends on its plan: free keys (trial and kept) have a small number of updates, standard
-keys have no update limit. `account_status` reports the key's update limit and usage.
+allowed file types, files and sizes). Updates count toward the account's update limit:
+free accounts (trial and kept keys) have a small number of updates, standard accounts have
+no update limit. `account_status` reports the update limit and usage.
 
 On an error the tool returns the API's error code and message, such as
 `index_missing: index.html is required at the root`. Other codes include path_invalid,
-payload_too_large, validation_error, trial_limit (the key's update limit or file rules,
-which `account_status` reports), site_not_found and unauthorized.
+unsupported_media_type, too_many_files, payload_too_large, bad_request, validation_error,
+trial_limit (the account's update limit or file rules, which `account_status` reports),
+site_not_found, unauthorized and key_expired.
 """
 
 DELETE_WEBSITE_DESCRIPTION = f"""\
-Deletes one of this key's AgenTack sites. The deletion is permanent: every file is
-removed and the site stops being served at once.
+Takes one of this account's AgenTack sites offline by deleting it. The deletion is
+permanent: every file is removed and the site stops being served at once.
 
 `site` is the site's id, its current name, or its current URL.
 
-The site no longer counts toward the key's site limit. Its address is freed for this
-key: the same key can use the name again. Other keys can't take the name for
-{NAME_HOLD_DAYS} days, so nobody else can put a site at an address people still have.
-Old addresses from earlier renames stop redirecting.
+The site no longer counts toward the account's site limit. The same account can use the
+name again; other accounts can't take it for {NAME_HOLD_DAYS} days, so nobody else can put
+a site at an address people still have. Old addresses from earlier renames stop
+redirecting.
 
 On an error the tool returns the API's error code and message, such as
-`site_not_found: none of this key's sites has that id, name or URL`. Other codes include
-unauthorized and key_expired.
+`site_not_found: none of this account's sites has that id, name or URL`. Other codes
+include unauthorized and key_expired.
 """
 
 LIST_WEBSITES_DESCRIPTION = """\
-Lists this key's AgenTack sites: for each one its name, URL, version and when it was
-last updated, one site per line. Takes no arguments.
+Lists all the websites this account has online on AgenTack: for each one its name, link
+(URL), version and when it was last updated, one site per line. Takes no arguments.
 
 The names and URLs it returns are accepted as `site` by `get_website`,
-`update_website`, `rename_website` and `delete_website`. A key has at most 10 sites
-(fewer on free trial keys); `account_status` reports this key's limit.
+`update_website`, `rename_website` and `delete_website`. `get_website` adds one site's
+files and creation date. A standard account has at most 10 sites, a free one fewer;
+`account_status` reports the limit.
 
 On an error the tool returns the API's error code and message, such as
 `unauthorized: invalid API key`.
 """
 
 GET_WEBSITE_DESCRIPTION = """\
-Returns one of this key's AgenTack sites: its id, name, URL, version, when it was
-created and last updated, and its files as paths with sizes in bytes.
+Shows the details of one of this account's AgenTack sites: its id, name, URL, version, when
+it was created and last updated, and which files it has, as paths with sizes in bytes.
 
 `site` is the site's id, its current name, or its current URL.
 
@@ -180,33 +185,38 @@ replaces every file, an edit needs the full files from when the site was publish
 rebuilt ones.
 
 On an error the tool returns the API's error code and message, such as
-`site_not_found: none of this key's sites has that id, name or URL`. Other codes include
-unauthorized and key_expired.
+`site_not_found: none of this account's sites has that id, name or URL`. Other codes
+include unauthorized and key_expired.
 """
 
 CHECK_SITE_NAME_DESCRIPTION = f"""\
-Reports whether this key could give a site a given name now, as `create_website`'s `name`
-or `rename_website`'s `new_name`, and, if it can't, an available suggestion (the name
-with -2 to -9 added, else a random readable name).
+Reports whether a name is free for an AgenTack site's address (the "coffee-corner" in
+coffee-corner.agentack.site) and, if it isn't, returns an available suggestion (the name
+with -2 to -9 added, else a random readable name). It only checks: no name is reserved and
+no site changes. It doesn't cover domain names such as example.com.
 
-`name` is the name to check: {NAME_RULES}. Uppercase letters are lowercased. A name is
-unavailable when another site has it, it is reserved, or it was given up in the last
-{NAME_HOLD_DAYS} days. Each key has at most 30 checks a minute.
+`name` is the name to check, as `create_website` takes in `name` and `rename_website` in
+`new_name`: {NAME_RULES}. Uppercase letters are lowercased. A name is unavailable when a
+site has it, it is reserved or blocked, or another account gave it up in the last
+{NAME_HOLD_DAYS} days. Each account has at most 30 checks a minute.
 
 On an error the tool returns the API's error code and message, such as
-`name_invalid: The name must be 3 to 30 characters`. Other codes include name_not_allowed
-(free trial keys can't choose names), unauthorized, and rate_limited (with a Retry-After
-header: the number of seconds until the next check is allowed).
+`name_invalid: A site name is 3 to 30 characters`. Other codes include name_not_allowed
+(trial keys can't choose names), unauthorized, key_expired and rate_limited (the message
+ends with Retry-After: the number of seconds until the next check is allowed).
 """
 
 ACCOUNT_STATUS_DESCRIPTION = """\
-Reports this AgenTack key's kind (trial, kept or standard), how many sites and updates
-it has used of its limits, its upload limits and rules, and how to have the limits
-lifted. Takes no arguments.
+Reports how many websites and updates this AgenTack account has used of its limits, its
+upload limits and file rules, its kind (trial, kept or standard) and, for a trial key, when
+it expires. Takes no arguments.
 
-It answers whether there is room for another site or update and which files fit the
-key's rules, including after a trial_limit or site_limit_reached error. The summary's
-last line is the step that has the limits lifted, written for the user.
+It answers whether there is room for another site or update and which files are accepted,
+including after a trial_limit or site_limit_reached error. For free accounts the last line
+says how to keep the sites or have the limits lifted, written for the user.
+
+On an error the tool returns the API's error code and message, such as
+`unauthorized: invalid API key`.
 """
 
 # Hints for clients and directories. create_website publishes a public site (open world);
@@ -239,14 +249,21 @@ CHECK_SITE_NAME_ANNOTATIONS = ToolAnnotations(
 
 
 class SiteFile(BaseModel):
-    path: str = Field(description='Relative path in the site, e.g. "index.html" or "img/logo.png".')
-    content: str = Field(description="File content: text for utf8, base64 text for base64.")
-    encoding: str = Field(default="utf8", description='"utf8" for text files, "base64" for binary files.')
+    path: str = Field(description='Where the file sits in the site: a relative path with forward slashes and no leading slash, e.g. "index.html" or "img/logo.png".')
+    content: str = Field(description="The whole file: plain text when encoding is utf8, base64 text when it is base64.")
+    encoding: str = Field(default="utf8", description='How content is written: "utf8" for text files such as html and css (the default), "base64" for binary files such as images.')
 
 
 NAME_FIELD = (
-    "Optional site name, part of its address: 3-30 lowercase letters, digits and hyphens. "
-    "Without one, the site is named after the page's title tag."
+    'Optional name for the new site, which becomes part of its address, e.g. "coffee-corner". '
+    f"{NAME_RULES[0].upper()}{NAME_RULES[1:]}. "
+    "Without one, the site is named after the page's title tag (or its first h1 heading), with -2 to -9 added if "
+    "that is taken, else a random readable name like calm-river-4821. Trial keys always get a random name. The "
+    "returned URL is the site's address; it is not always the name plus a fixed domain."
+)
+NEW_FILES_FIELD = "Every file of the new site, with index.html at the root."
+UPDATED_FILES_FIELD = (
+    "Every file of the site's new version, changed or not, with index.html at the root. Files left out are removed."
 )
 
 
@@ -264,6 +281,45 @@ async def _api_error_text(client: AgenTackClient, exc: AgenTackError, name: str 
     if isinstance(suggestion, str) and suggestion:
         return f'{text}\nSuggestion: "{suggestion}" is available.'
     return text
+
+
+OWN_SITE_LOOKUP_TIMEOUT = 2.0  # seconds
+
+
+async def _own_site_named(client: AgenTackClient, name: str) -> dict[str, Any] | None:
+    """This account's site with exactly that name. None too when the lookup fails or is slow:
+    it only adds a hint, and an app that gives up waiting could publish the site twice."""
+    try:
+        async with asyncio.timeout(OWN_SITE_LOOKUP_TIMEOUT):
+            sites = await client.list_sites()
+    except (AgenTackError, TimeoutError):
+        return None
+    return next((s for s in sites if str(s.get("slug", "")).lower() == name.strip().lower()), None)
+
+
+async def _create_error_text(client: AgenTackClient, exc: AgenTackAPIError, name: str | None) -> str:
+    """_api_error_text, except when the account's own site has the name: then the page is
+    probably a new version of that site, and a suggested name would lead to a duplicate."""
+    if exc.code == "name_unavailable" and name and (own := await _own_site_named(client, name)) is not None:
+        return (
+            f"name_unavailable: {own.get('slug')} is already one of this account's sites ({own.get('url')}). "
+            "Nothing was published. update_website publishes a changed version of it at the same address; "
+            "a separate site needs another name."
+        )
+    return await _api_error_text(client, exc, name)
+
+
+async def _numbered_name_note(client: AgenTackClient, slug: str) -> str:
+    """AgenTack adds -2 to -9 when the name from the page's title is taken. When it is taken by
+    this account's own site, both are online now: say so."""
+    match = re.fullmatch(r"(.+)-[2-9]", slug)
+    own = await _own_site_named(client, match[1]) if match else None
+    if own is None:
+        return ""
+    return (
+        f"\nThis is a separate site. This account's site {own.get('slug')} ({own.get('url')}) is also online and "
+        "was not changed; update_website publishes a changed version at that address."
+    )
 
 
 def _find_site(sites: list[dict[str, Any]], wanted: str) -> dict[str, Any] | None:
@@ -284,8 +340,20 @@ def _find_site(sites: list[dict[str, Any]], wanted: str) -> dict[str, Any] | Non
     return None
 
 
+SITE_REQUIRED = "site is required: the id, name or URL of one of the account's sites. list_websites shows them."
+
+
 def _site_not_found(wanted: str) -> str:
-    return f"site_not_found: none of this key's sites has the id, name or URL {wanted.strip()!r}."
+    return (
+        f"site_not_found: none of this account's sites has the id, name or URL {wanted.strip()!r}. "
+        "list_websites shows the account's sites."
+    )
+
+
+def _with_timeout_note(text: str, exc: AgenTackError, note: str) -> str:
+    """A write that timed out may still have happened: say where that shows, so a retry
+    doesn't publish a second site."""
+    return f"{text}. {note}" if isinstance(exc, AgenTackTimeoutError) else text
 
 
 def _site_line(site: Mapping[str, Any]) -> str:
@@ -380,7 +448,9 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
 
     @server.tool(title="Create website", description=CREATE_WEBSITE_DESCRIPTION, annotations=CREATE_WEBSITE_ANNOTATIONS)
     async def create_website(
-        files: list[SiteFile], ctx: Context, name: Annotated[str, Field(description=NAME_FIELD)] = ""
+        files: Annotated[list[SiteFile], Field(description=NEW_FILES_FIELD)],
+        ctx: Context,
+        name: Annotated[str, Field(description=NAME_FIELD)] = "",
     ) -> CallToolResult:
         make_client, key, token, error = await caller(ctx)
         if error is not None or make_client is None:
@@ -392,13 +462,15 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             client = make_client()
             site = await client.create_site([f.model_dump() for f in files], name)
         except AgenTackError as exc:
-            text = await _api_error_text(client, exc, name) if isinstance(exc, AgenTackAPIError) else str(exc)
+            text = await _create_error_text(client, exc, name) if isinstance(exc, AgenTackAPIError) else str(exc)
+            text = _with_timeout_note(text, exc, "The site may already be online; list_websites shows it.")
             return _result(text, is_error=True, key=key, token=token)
+        note = "" if name else await _numbered_name_note(client, site.slug)
         return _result(
             f"Published: {site.url}\n"
             f"id: {site.id}\n"
             f"name: {site.slug}\n"
-            f"version: {site.version}",
+            f"version: {site.version}{note}",
             key=key,
             token=token,
         )
@@ -407,14 +479,17 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
     async def rename_website(
         ctx: Context,
         site: Annotated[str, Field(description=SITE_FIELD)],
-        new_name: Annotated[str, Field(description="The new name: 3-30 lowercase letters, digits and hyphens.")],
+        new_name: Annotated[str, Field(description=f"The new name for the site's address, e.g. coffee-corner: {NAME_RULES}.")],
     ) -> CallToolResult:
         make_client, key, token, error = await caller(ctx)
         if error is not None or make_client is None:
             return error  # type: ignore[return-value]
         new_name = (new_name or "").strip()
         if not (site or "").strip() or not new_name:
-            return _result("site and new_name are both required.", is_error=True, key=key, token=token)
+            return _result(
+                "site and new_name are both required: the site's id, name or URL, and its new name.",
+                is_error=True, key=key, token=token,
+            )
         try:
             client = make_client()
             found = await resolve(client, site)
@@ -442,13 +517,15 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
 
     @server.tool(title="Update website", description=UPDATE_WEBSITE_DESCRIPTION, annotations=UPDATE_WEBSITE_ANNOTATIONS)
     async def update_website(
-        ctx: Context, site: Annotated[str, Field(description=SITE_FIELD)], files: list[SiteFile]
+        ctx: Context,
+        site: Annotated[str, Field(description=SITE_FIELD)],
+        files: Annotated[list[SiteFile], Field(description=UPDATED_FILES_FIELD)],
     ) -> CallToolResult:
         make_client, key, token, error = await caller(ctx)
         if error is not None or make_client is None:
             return error  # type: ignore[return-value]
         if not (site or "").strip():
-            return _result("site is required.", is_error=True, key=key, token=token)
+            return _result(SITE_REQUIRED, is_error=True, key=key, token=token)
         if not files:
             return _result(
                 "files must be a non-empty list with every file of the site, including index.html.",
@@ -460,6 +537,9 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             if found is None:
                 return _result(_site_not_found(site), is_error=True, key=key, token=token)
             updated = await client.replace_site(str(found["id"]), [f.model_dump() for f in files])
+        except AgenTackTimeoutError as exc:
+            text = _with_timeout_note(str(exc), exc, "The update may already be online; get_website shows the site's version.")
+            return _result(text, is_error=True, key=key, token=token)
         except AgenTackError as exc:
             return api_error(exc, site, key, token)
         return _result(
@@ -477,7 +557,7 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
         if error is not None or make_client is None:
             return error  # type: ignore[return-value]
         if not (site or "").strip():
-            return _result("site is required.", is_error=True, key=key, token=token)
+            return _result(SITE_REQUIRED, is_error=True, key=key, token=token)
         try:
             client = make_client()
             found = await resolve(client, site)
@@ -488,7 +568,7 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             return api_error(exc, site, key, token)
         return _result(
             f"Deleted: {found.get('url', '')} (id {found['id']}, name {found.get('slug', '')}). "
-            "This can't be undone. The site no longer counts toward this key's site limit.",
+            "This can't be undone. The site no longer counts toward the account's site limit.",
             key=key,
             token=token,
         )
@@ -503,7 +583,7 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
         except AgenTackError as exc:
             return _result(str(exc), is_error=True, key=key, token=token)
         if not sites:
-            return _result("This key has no sites yet. Publish one with create_website.", key=key, token=token)
+            return _result("This account has no sites yet. create_website publishes one.", key=key, token=token)
         count = f"{len(sites)} site" + ("" if len(sites) == 1 else "s")
         return _result(f"{count}:\n" + "\n".join(_site_line(site) for site in sites), key=key, token=token)
 
@@ -513,7 +593,7 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
         if error is not None or make_client is None:
             return error  # type: ignore[return-value]
         if not (site or "").strip():
-            return _result("site is required.", is_error=True, key=key, token=token)
+            return _result(SITE_REQUIRED, is_error=True, key=key, token=token)
         try:
             client = make_client()
             found = await resolve(client, site)
@@ -537,13 +617,13 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
 
     @server.tool(title="Check site name", description=CHECK_SITE_NAME_DESCRIPTION, annotations=CHECK_SITE_NAME_ANNOTATIONS)
     async def check_site_name(
-        ctx: Context, name: Annotated[str, Field(description="The name to check: 3-30 lowercase letters, digits and hyphens.")]
+        ctx: Context, name: Annotated[str, Field(description=f"The name to check, without a domain, e.g. coffee-corner: {NAME_RULES}.")]
     ) -> CallToolResult:
         make_client, key, token, error = await caller(ctx)
         if error is not None or make_client is None:
             return error  # type: ignore[return-value]
         if not (name or "").strip():
-            return _result("name is required.", is_error=True, key=key, token=token)
+            return _result("name is required: the site name to check, such as coffee-corner.", is_error=True, key=key, token=token)
         try:
             check = await make_client().check_name(name.strip())
         except AgenTackError as exc:

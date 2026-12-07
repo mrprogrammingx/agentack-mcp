@@ -1,7 +1,7 @@
 [project]
 name = "agentack-mcp"
 version = "0.1.0"
-description = "MCP server that lets an AI assistant publish a static website through the AgenTack API."
+description = "MCP server that lets an AI assistant put static websites online with AgenTack and manage them."
 authors = [
     { name = "Amir Zare", email = "Amirjoun2@gmail.com" }
 ]

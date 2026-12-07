@@ -1337,9 +1337,9 @@ async def confirmed(h: Harness):
 @pytest.mark.parametrize(
     "account, line",
     [
-        (TRIAL_ACCOUNT, "This key can publish up to 3 sites (trial rules apply). Ask the account tool anytime."),
-        (KEPT_ACCOUNT, "This key can publish up to 3 sites (trial rules apply). Ask the account tool anytime."),
-        (STANDARD_ACCOUNT, "This key can publish up to 10 sites. Ask the account tool anytime."),
+        (TRIAL_ACCOUNT, "Your account can have up to 3 sites (free-account rules apply). Ask your AI app for your AgenTack account status anytime."),
+        (KEPT_ACCOUNT, "Your account can have up to 3 sites (free-account rules apply). Ask your AI app for your AgenTack account status anytime."),
+        (STANDARD_ACCOUNT, "Your account can have up to 10 sites. Ask your AI app for your AgenTack account status anytime."),
     ],
 )
 def test_signed_in_page_shows_the_keys_limits(config, clock, mocks, account, line):

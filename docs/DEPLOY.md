@@ -144,7 +144,8 @@ app. If the limits line is missing, the MCP server could not reach AgenTack's
 `GET /v1/account` within 2 seconds (the log says `signed-in page without limits`); sign-in
 still works.
 
-The server has three tools, `create_website`, `rename_website` and `account_status`. To
+The server has eight tools: `create_website`, `update_website`, `rename_website`,
+`delete_website`, `list_websites`, `get_website`, `check_site_name` and `account_status`. To
 check after a deploy, ask the assistant for its AgenTack account status: it should answer
 with the key's kind, sites and updates used, and its limits. Then ask it to publish a page
 and to rename it: it should answer with the `url` AgenTack returned, then the new one.
