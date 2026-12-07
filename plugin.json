@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "agentack",
   "displayName": "AgenTack",
-  "version": "1.1.0",
-  "description": "Publish, update, rename, list and delete static sites on AgenTack, and check names and limits.",
+  "version": "1.1.1",
+  "description": "Put web pages and static sites online with AgenTack, get a public link, and update them later.",
   "author": {
     "name": "Amir Zare",
     "url": "https://amirzare.com"

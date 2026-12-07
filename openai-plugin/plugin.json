@@ -1,8 +1,8 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "agentack",
-  "version": "1.1.0",
-  "description": "Publish, update, rename, list and delete static sites on AgenTack, and check names and limits.",
+  "version": "1.1.1",
+  "description": "Put web pages and static sites online with AgenTack, get a public link, and update them later.",
   "author": {
     "name": "Amir Zare",
     "url": "https://amirzare.com"
@@ -15,8 +15,8 @@
     "com.openai": {
       "interface": {
         "displayName": "AgenTack",
-        "shortDescription": "Publish websites from chat",
-        "longDescription": "AgenTack publishes the static website written in your conversation and returns its public address. You can also update, rename, list and delete your sites, check whether a name is free, and see your account's limits. Sites are static files: they can't run server code or load external resources. Published sites are public to anyone with the link.",
+        "shortDescription": "Put websites online from chat",
+        "longDescription": "AgenTack puts the web page or static website written in your conversation online and returns a public link to share. You can also update, rename, list and delete your sites, check whether a name is free, and see your account's limits. Sites are static files: they can't run server code or a database, and free accounts can't use JavaScript or forms. Published sites are public to anyone with the link.",
         "developerName": "Amir Zare",
         "category": "Developer Tools",
         "capabilities": ["Publish websites", "Update and rename websites", "List and delete websites", "Check names and limits"],
