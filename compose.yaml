@@ -41,6 +41,11 @@ services:
       AGENTACK_INTERNAL_SECRET: ${AGENTACK_INTERNAL_SECRET:-${AGENTPAGES_INTERNAL_SECRET:-}}
       # Cloudflare puts the visitor's IP here; the tunnel is the only way in, so it can be trusted.
       MCP_CLIENT_IP_HEADER: ${MCP_CLIENT_IP_HEADER:-}
+      # One demo account with a password, for app-directory reviewers. Both empty: off.
+      MCP_REVIEWER_EMAIL: ${MCP_REVIEWER_EMAIL:-}
+      MCP_REVIEWER_PASSWORD: ${MCP_REVIEWER_PASSWORD:-}
+      # OpenAI's domain-verification token (public), served under /.well-known/. Empty: 404.
+      MCP_OPENAI_CHALLENGE: ${MCP_OPENAI_CHALLENGE:-}
     volumes:
       - mcp_data:/data # OAuth clients, tokens (hashed) and accounts' keys (encrypted), in SQLite.
     networks: [agentack_net]

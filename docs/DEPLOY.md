@@ -173,6 +173,40 @@ and to rename it: it should answer with the `url` AgenTack returned, then the ne
 
 To turn OAuth off, empty `MCP_PUBLIC_URL` and run `docker compose up -d --wait`.
 
+## OpenAI plugin review (optional)
+
+OpenAI lists plugins for ChatGPT and Codex in one directory. Its reviewers need an account
+they can open without an email link, and its portal checks who controls the host. Both are
+off until set in `/opt/agentack-mcp/.env`.
+
+1. **The demo account.** Use an address you control and nobody uses for real sites. Make a
+   password with `openssl rand -hex 16` and set:
+
+   ```bash
+   MCP_REVIEWER_EMAIL=<the demo address>
+   MCP_REVIEWER_PASSWORD=<the password>
+   ```
+
+   Run `docker compose up -d --wait`; the log says `Reviewer password sign-in is on`. The
+   sign-in page then has a link, "App reviewer? Sign in with a password", which works for
+   this one account only (10 attempts per IP per hour).
+2. **Its limits.** Sign in once as the reviewer, which creates the account. Then, in the
+   AgenTack folder, find its key id with `docker compose exec -T api agentack list-kept` and
+   run `docker compose exec -T api agentack upgrade-key KEY_ID`. Publish two or three sample
+   sites and leave room for more.
+3. **The package.** `python3 scripts/build_openai_plugin.py` writes
+   `dist/agentack-openai-plugin.zip`. Upload it at <https://platform.openai.com/plugins>.
+4. **The domain check.** The portal shows a token. Set `MCP_OPENAI_CHALLENGE=<token>`, run
+   `docker compose up -d --wait`, and check that
+   `curl https://<mcp-hostname>/.well-known/openai-apps-challenge` prints exactly the token.
+5. **Review details.** In the portal, enter the demo email and password, and say: "On the
+   sign-in page, choose *App reviewer? Sign in with a password*." Never put them in the
+   package or the repository. Add the video's URL.
+
+Keep the account working after approval: later reviews use it too. To turn it off, empty both
+settings and restart. Apps already signed in stay signed in until
+`agentack-mcp delete-account` removes the account here.
+
 ## Local end-to-end test (OAuth, console mail)
 
 Run AgenTack locally (its README "Quickstart") with `AGENTACK_INTERNAL_SECRET` set in
