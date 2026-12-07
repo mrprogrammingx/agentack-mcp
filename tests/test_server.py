@@ -380,6 +380,7 @@ def test_create_website_name_errors_are_passed_through(env, status_code, code, m
 
 @respx.mock
 def test_create_website_name_unavailable_adds_the_suggestion(env):
+    respx.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": []}))  # not an own site
     respx.post(f"{API_URL}/v1/sites").mock(return_value=api_error(409, "name_unavailable", "That site name is not available."))
     check = respx.get(f"{API_URL}/v1/names/my-cafe").mock(
         return_value=httpx.Response(200, json={"name": "my-cafe", "available": False, "suggestion": "my-cafe-2"})
@@ -402,6 +403,7 @@ def test_create_website_name_unavailable_adds_the_suggestion(env):
     ],
 )
 def test_create_website_name_unavailable_without_a_suggestion(env, check_response):
+    respx.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": []}))  # not an own site
     respx.post(f"{API_URL}/v1/sites").mock(return_value=api_error(409, "name_unavailable", "That site name is not available."))
     respx.get(f"{API_URL}/v1/names/my-cafe").mock(return_value=check_response)
 
@@ -795,3 +797,49 @@ def test_site_not_found_says_where_the_sites_are(env, respx_mock):
     respx_mock.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": MY_SITES}))
     result, text = call({"site": "nope"}, tool="get_website")
     assert result.is_error and text.startswith("site_not_found:") and "list_websites" in text
+
+
+PAGE = [{"path": "index.html", "content": "x"}]
+
+
+def test_create_with_the_name_of_an_own_site_names_that_site(env, respx_mock):
+    respx_mock.post(f"{API_URL}/v1/sites").mock(return_value=api_error(409, "name_unavailable", "Not available."))
+    respx_mock.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": MY_SITES}))
+    result, text = call({"files": PAGE, "name": "Coffee"})
+    assert result.is_error and text.startswith("name_unavailable: coffee is already one of this account's sites")
+    assert "https://coffee.agentack.site/" in text and "update_website" in text and "Suggestion" not in text
+
+
+@pytest.mark.parametrize(
+    ("slug", "noted"), [("coffee-2", True), ("coffee", False), ("juice-2", False), ("coffee-corner", False)]
+)
+@respx.mock(assert_all_called=False)
+def test_create_says_when_the_numbered_name_is_next_to_an_own_site(respx_mock, env, slug, noted):
+    created = {"id": "s_9", "slug": slug, "url": f"https://{slug}.agentack.site/", "version": 1}
+    respx_mock.post(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(201, json=created))
+    respx_mock.get(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(200, json={"sites": MY_SITES}))
+    result, text = call({"files": PAGE})
+    assert not result.is_error and text.startswith(f"Published: https://{slug}.agentack.site/")
+    assert ("(https://coffee.agentack.site/) is also online" in text) is noted
+
+
+def test_create_still_succeeds_when_the_extra_lookup_fails(env, respx_mock):
+    created = {"id": "s_9", "slug": "coffee-2", "url": "https://coffee-2.agentack.site/", "version": 1}
+    respx_mock.post(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(201, json=created))
+    respx_mock.get(f"{API_URL}/v1/sites").mock(side_effect=httpx.ConnectError("down"))
+    result, text = call({"files": PAGE})
+    assert not result.is_error and text.endswith("version: 1")
+
+
+def test_create_does_not_wait_for_a_slow_extra_lookup(env, respx_mock, monkeypatch):
+    monkeypatch.setattr("agentack_mcp.server.OWN_SITE_LOOKUP_TIMEOUT", 0.01)
+
+    async def slow(request):
+        await asyncio.sleep(5)
+        return httpx.Response(200, json={"sites": MY_SITES})
+
+    created = {"id": "s_9", "slug": "coffee-2", "url": "https://coffee-2.agentack.site/", "version": 1}
+    respx_mock.post(f"{API_URL}/v1/sites").mock(return_value=httpx.Response(201, json=created))
+    respx_mock.get(f"{API_URL}/v1/sites").mock(side_effect=slow)
+    result, text = call({"files": PAGE})
+    assert not result.is_error and text.endswith("version: 1")

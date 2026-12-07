@@ -10,10 +10,12 @@ magic link and sends an OAuth access token instead.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import copy
 import logging
 import logging.config
 import os
+import re
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -88,8 +90,8 @@ Sandbox rules:
 Errors are a code and a message, such as `index_missing: index.html is required at the
 root`. Other codes: path_invalid, unsupported_media_type (file type), too_many_files,
 payload_too_large, bad_request, validation_error, trial_limit and site_limit_reached (limits
-`account_status` reports), name_invalid, name_unavailable (with an available suggestion),
-name_not_allowed (trial key), unauthorized, key_expired. After a timeout the site may
+`account_status` reports), name_invalid, name_unavailable (with an available suggestion,
+or the account's own site that has the name), name_not_allowed (trial key), unauthorized, key_expired. After a timeout the site may
 already be online; `list_websites` shows it.
 """
 
@@ -281,6 +283,45 @@ async def _api_error_text(client: AgenTackClient, exc: AgenTackError, name: str 
     return text
 
 
+OWN_SITE_LOOKUP_TIMEOUT = 2.0  # seconds
+
+
+async def _own_site_named(client: AgenTackClient, name: str) -> dict[str, Any] | None:
+    """This account's site with exactly that name. None too when the lookup fails or is slow:
+    it only adds a hint, and an app that gives up waiting could publish the site twice."""
+    try:
+        async with asyncio.timeout(OWN_SITE_LOOKUP_TIMEOUT):
+            sites = await client.list_sites()
+    except (AgenTackError, TimeoutError):
+        return None
+    return next((s for s in sites if str(s.get("slug", "")).lower() == name.strip().lower()), None)
+
+
+async def _create_error_text(client: AgenTackClient, exc: AgenTackAPIError, name: str | None) -> str:
+    """_api_error_text, except when the account's own site has the name: then the page is
+    probably a new version of that site, and a suggested name would lead to a duplicate."""
+    if exc.code == "name_unavailable" and name and (own := await _own_site_named(client, name)) is not None:
+        return (
+            f"name_unavailable: {own.get('slug')} is already one of this account's sites ({own.get('url')}). "
+            "Nothing was published. update_website publishes a changed version of it at the same address; "
+            "a separate site needs another name."
+        )
+    return await _api_error_text(client, exc, name)
+
+
+async def _numbered_name_note(client: AgenTackClient, slug: str) -> str:
+    """AgenTack adds -2 to -9 when the name from the page's title is taken. When it is taken by
+    this account's own site, both are online now: say so."""
+    match = re.fullmatch(r"(.+)-[2-9]", slug)
+    own = await _own_site_named(client, match[1]) if match else None
+    if own is None:
+        return ""
+    return (
+        f"\nThis is a separate site. This account's site {own.get('slug')} ({own.get('url')}) is also online and "
+        "was not changed; update_website publishes a changed version at that address."
+    )
+
+
 def _find_site(sites: list[dict[str, Any]], wanted: str) -> dict[str, Any] | None:
     """The site whose id, name (slug) or URL is `wanted`."""
     wanted = wanted.strip()
@@ -421,14 +462,15 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             client = make_client()
             site = await client.create_site([f.model_dump() for f in files], name)
         except AgenTackError as exc:
-            text = await _api_error_text(client, exc, name) if isinstance(exc, AgenTackAPIError) else str(exc)
+            text = await _create_error_text(client, exc, name) if isinstance(exc, AgenTackAPIError) else str(exc)
             text = _with_timeout_note(text, exc, "The site may already be online; list_websites shows it.")
             return _result(text, is_error=True, key=key, token=token)
+        note = "" if name else await _numbered_name_note(client, site.slug)
         return _result(
             f"Published: {site.url}\n"
             f"id: {site.id}\n"
             f"name: {site.slug}\n"
-            f"version: {site.version}",
+            f"version: {site.version}{note}",
             key=key,
             token=token,
         )
