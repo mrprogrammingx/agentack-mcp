@@ -5,6 +5,7 @@
 [![AgenTack MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp)
 [![agentack-mcp MCP server – tools and quality score on Glama](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp)
 [![M8ven Score](https://m8ven.ai/badge/mcp/mrprogrammingx-agentack-mcp-vjctny?v=7c5fc93ccdbf6762d88837a0574577b1)](https://m8ven.ai/mcp/mrprogrammingx-agentack-mcp-vjctny?s=readme)
+[![Listed in GitHub MCP Registry](https://img.shields.io/badge/GitHub-Listed_in_MCP_Registry-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mcp/mrprogrammingx/agentack-mcp)
 
 An [MCP](https://modelcontextprotocol.io) server for [AgenTack](https://agentack.app)
 ([source](https://github.com/mrprogrammingx/agentack)), a service that hosts web pages and
