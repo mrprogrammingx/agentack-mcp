@@ -444,10 +444,29 @@ def test_full_flow_publishes_with_the_accounts_key(config, clock, mocks):
     assert mocks.publish.calls.last.request.headers["Authorization"] == f"Bearer {ACCOUNT_KEY}"
     # The internal endpoint got the verified email and the internal secret.
     internal = mocks.internal.calls.last.request
-    assert json.loads(internal.content) == {"email": EMAIL}
+    assert json.loads(internal.content) == {"email": EMAIL, "client": "Test Client"}
     assert internal.headers["Authorization"] == f"Bearer {INTERNAL_SECRET}"
     dumped = result.model_dump_json()
     assert ACCOUNT_KEY not in dumped and tokens["access_token"] not in dumped
+
+
+def test_the_key_request_names_the_client_the_person_signs_in_through(config, clock, mocks):
+    async def scenario(h: Harness):
+        await h.register(client_name="Claude")
+        await h.sign_in()
+
+    run(config, clock, mocks, scenario)
+    assert json.loads(mocks.internal.calls.last.request.content) == {"email": EMAIL, "client": "Claude"}
+
+
+@pytest.mark.parametrize("name", [None, "", "   "])
+def test_a_client_without_a_name_sends_no_client_field(config, clock, mocks, name):
+    async def scenario(h: Harness):
+        await h.register(client_name=name)
+        await h.sign_in()
+
+    run(config, clock, mocks, scenario)
+    assert json.loads(mocks.internal.calls.last.request.content) == {"email": EMAIL}
 
 
 def test_the_email(config, clock, mocks):

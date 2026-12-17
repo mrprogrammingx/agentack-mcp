@@ -5,6 +5,7 @@
 [![AgenTack MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.mrprogrammingx/agentack-mcp)
 [![agentack-mcp MCP server – tools and quality score on Glama](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp/badges/score.svg)](https://glama.ai/mcp/servers/mrprogrammingx/agentack-mcp)
 [![M8ven Score](https://m8ven.ai/badge/mcp/mrprogrammingx-agentack-mcp-vjctny?v=7c5fc93ccdbf6762d88837a0574577b1)](https://m8ven.ai/mcp/mrprogrammingx-agentack-mcp-vjctny?s=readme)
+[![Listed in GitHub MCP Registry](https://img.shields.io/badge/GitHub-Listed_in_MCP_Registry-181717?style=for-the-badge&logo=github&logoColor=white)](https://github.com/mcp/mrprogrammingx/agentack-mcp)
 
 An [MCP](https://modelcontextprotocol.io) server for [AgenTack](https://agentack.app)
 ([source](https://github.com/mrprogrammingx/agentack)), a service that hosts web pages and
@@ -431,7 +432,11 @@ to AgenTack as before; anything else must be an access token this server issued.
   a CSRF token on every form, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 - The server gets an account's key from AgenTack's internal endpoint (on the Docker
   network only, with a shared secret) and stores it encrypted (AES-GCM) in SQLite; later
-  sign-ins reuse it. Emails are personal data: never logged, stored only as an HMAC once
+  sign-ins reuse it. The key request is `POST /internal/v1/accounts/key` with
+  `{"email": ..., "client": ...}`: `client` is the name the person's app registered
+  (its `client_name`, for example "Claude"), trimmed and cut to 200 characters, and it is
+  left out when the app has no name. AgenTack uses it only for its admin stats; it never
+  changes the sign-in. Emails are personal data: never logged, stored only as an HMAC once
   a link is used, and `agentack-mcp delete-account EMAIL` deletes an account.
 
 | Variable | Example | Notes |

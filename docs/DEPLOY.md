@@ -80,6 +80,11 @@ openssl rand -hex 32
 and put it in `/opt/agentack/.env` as `AGENTACK_INTERNAL_SECRET`, then
 `docker compose up -d --wait` there. Keep the value for step c.
 
+The key request also carries an optional `client` field: the name of the app the person
+signed in through (its registered `client_name`, such as "Claude"), for AgenTack's admin
+stats. It is left out when the app has no name, and AgenTack's API accepts requests with
+or without it.
+
 ### b. Resend: a verified sending domain
 
 1. In Resend, **Domains** → **Add domain**: a domain (or subdomain) you control, for

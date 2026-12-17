@@ -11,6 +11,8 @@ from agentack_mcp.client import (
     AgenTackNetworkError,
     ConfigError,
     Site,
+    key_request_body,
+    request_account_key,
 )
 
 API_URL = "http://agentack.test"
@@ -260,3 +262,37 @@ def test_rename_site_bad_success_body():
 
     with pytest.raises(AgenTackAPIError, match="bad_response"):
         asyncio.run(client().rename_site(SITE_ID, "new-name"))
+
+
+# The internal key request: the optional "client" field (the app's name, for AgenTack's stats).
+
+KEY_URL = "http://internal.test/internal/v1/accounts/key"
+
+
+@pytest.mark.parametrize("name", [None, "", "   ", "\n\t", 42])
+def test_key_body_leaves_out_a_missing_or_blank_client(name):
+    assert key_request_body("a@example.com", name) == {"email": "a@example.com"}
+
+
+def test_key_body_trims_and_cuts_the_client_to_200():
+    assert key_request_body("a@example.com", "  Claude  ") == {"email": "a@example.com", "client": "Claude"}
+    long = "x" * 250
+    body = key_request_body("a@example.com", long)
+    assert body["client"] == "x" * 200
+    assert len(body["client"]) == 200
+
+
+@respx.mock
+def test_key_request_sends_the_client_name_without_logging_it(caplog):
+    route = respx.post(KEY_URL).mock(return_value=httpx.Response(201, json={"key": "ap_k", "kind": "new", "sites": []}))
+    key = asyncio.run(request_account_key("http://internal.test", "secret", "a@example.com", client="y" * 250))
+    assert key == "ap_k"
+    assert json.loads(route.calls.last.request.content) == {"email": "a@example.com", "client": "y" * 200}
+    assert "ap_k" not in caplog.text and "a@example.com" not in caplog.text
+
+
+@respx.mock
+def test_key_request_without_a_client_sends_only_the_email():
+    route = respx.post(KEY_URL).mock(return_value=httpx.Response(201, json={"key": "ap_k", "kind": "new", "sites": []}))
+    asyncio.run(request_account_key("http://internal.test", "secret", "a@example.com"))
+    assert json.loads(route.calls.last.request.content) == {"email": "a@example.com"}
