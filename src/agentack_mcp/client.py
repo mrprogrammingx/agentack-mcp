@@ -285,15 +285,31 @@ class AccountKeyError(AgenTackError):
         self.status_code = status_code
 
 
-async def request_account_key(internal_url: str, secret: str, email: str, timeout: float = DEFAULT_TIMEOUT) -> str:
+MAX_KEY_CLIENT = 200  # the API refuses longer values (422); it cleans further itself
+
+
+def key_request_body(email: str, client: str | None) -> dict[str, str]:
+    """The JSON body for the key request. `client` (the app's name, for AgenTack's admin
+    stats) is left out unless it has text; it is untrusted, so it is only trimmed and cut."""
+    body = {"email": email}
+    name = client.strip()[:MAX_KEY_CLIENT] if isinstance(client, str) else ""
+    if name:
+        body["client"] = name
+    return body
+
+
+async def request_account_key(
+    internal_url: str, secret: str, email: str, client: str | None = None, timeout: float = DEFAULT_TIMEOUT
+) -> str:
     """POST /internal/v1/accounts/key: the verified email's kept (or standard) key, new or
-    rotated. Only reachable on the Docker network, with the internal secret."""
+    rotated. Only reachable on the Docker network, with the internal secret. `client` is the
+    name of the app the person signs in through (see key_request_body)."""
     try:
         async with httpx.AsyncClient(timeout=timeout) as http:
             response = await http.post(
                 f"{internal_url}/internal/v1/accounts/key",
                 headers={"Authorization": f"Bearer {secret}"},
-                json={"email": email},
+                json=key_request_body(email, client),
             )
     except httpx.HTTPError:
         raise AccountKeyError("network_error") from None

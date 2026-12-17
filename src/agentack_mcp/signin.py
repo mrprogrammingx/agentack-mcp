@@ -375,6 +375,11 @@ class SignIn:
         name = (client.client_name if client else None) or "An app"
         return name.strip()[:100] or "An app", urlsplit(redirect_uri).hostname or ""
 
+    async def _client_name(self, client_id: str) -> str | None:
+        """The app's registered client_name (untrusted text), or None."""
+        client = await self.provider.get_client(client_id)
+        return client.client_name if client else None
+
     async def _form(self, request: Request) -> Mapping[str, Any] | None:
         declared = request.headers.get("content-length", "")
         if not declared.isdigit() or int(declared) > MAX_FORM_BYTES:
@@ -588,7 +593,9 @@ class SignIn:
         if claimed != 1:
             return expired_request()
         email = self.config.reviewer_email
-        account = await self._account_or_notice(email, self.crypto.mac("email", email))
+        account = await self._account_or_notice(
+            email, self.crypto.mac("email", email), await self._client_name(row["client_id"])
+        )
         if isinstance(account, Response):
             return account
         return await self._signed_in_here(row["client_id"], account, params)
@@ -668,7 +675,9 @@ class SignIn:
             if pending is None:
                 return expired_request()
             conn.execute("UPDATE pending_auth SET used_at = ? WHERE handle_hash = ?", (now, link["pending_hash"]))
-        account_id = await self._account_or_notice(email, link["email_hash"])
+        account_id = await self._account_or_notice(
+            email, link["email_hash"], await self._client_name(pending["client_id"])
+        )
         if isinstance(account_id, Response):
             return account_id
         now = self.provider.now()
@@ -822,20 +831,21 @@ class SignIn:
             logger.warning("signed-in page without limits: unexpected error")
             return None
 
-    async def _account_or_notice(self, email: str, email_hash: str) -> int | Response:
+    async def _account_or_notice(self, email: str, email_hash: str, client_name: str | None) -> int | Response:
         """The account's id, or the page to show when AgenTack gives no key for it."""
         try:
-            return await self._account(email, email_hash)
+            return await self._account(email, email_hash, client_name)
         except AccountKeyError as exc:
             logger.error("sign-in could not get the account key: %s", exc.code)
             if exc.code == "key_revoked":
                 return notice("This account is disabled", "Its key was revoked. Contact the AgenTack operator.", 403)
             return notice("Sign-in couldn't be finished", f"AgenTack didn't answer. {START_AGAIN}", 502)
 
-    async def _account(self, email: str, email_hash: str) -> int:
+    async def _account(self, email: str, email_hash: str, client_name: str | None) -> int:
         """The account's id, with a usable AgenTack key stored. A stored key is reused; a
         new one (or a stored one AgenTack no longer accepts) comes from the internal
-        endpoint, which rotates any key the email had."""
+        endpoint, which rotates any key the email had. `client_name` only goes to that
+        endpoint, for AgenTack's stats."""
         lock = self._email_locks.setdefault(email_hash, asyncio.Lock())
         async with lock:
             now = self.provider.now()
@@ -846,7 +856,9 @@ class SignIn:
                     with self.store.write() as conn:
                         conn.execute("UPDATE accounts SET last_login_at = ? WHERE id = ?", (now, row["id"]))
                     return int(row["id"])
-            key = await request_account_key(self.config.internal_url, self.config.internal_secret, email)
+            key = await request_account_key(
+                self.config.internal_url, self.config.internal_secret, email, client=client_name
+            )
             key_enc = self.crypto.encrypt(key, f"account-key:{email_hash}")
             with self.store.write() as conn:
                 conn.execute(
