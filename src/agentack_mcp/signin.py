@@ -705,7 +705,7 @@ class SignIn:
         # The same target the 303 used to send: the redirect URI checked at /authorize.
         target = construct_redirect_uri(params["redirect_uri"], code=code, state=params["state"])
         name, _ = await self._client_label(client_id, params["redirect_uri"])
-        return signed_in(name, target, await self._limits_line(account_id))
+        return signed_in(name, target, await self._limits_line(account_id, await self._client_name(client_id)))
 
     # The pending sign-in (the tab that started, and the link tab's fallback)
 
@@ -815,12 +815,12 @@ class SignIn:
             return expired_request()
         return await self._signed_in_here(found[0], int(row["account_id"]), found[1])
 
-    async def _limits_line(self, account_id: int) -> str | None:
+    async def _limits_line(self, account_id: int, client_name: str | None) -> str | None:
         """One line about the key's limits, from GET /v1/account. None if it fails or is slow."""
         key = self.provider.agentack_key(account_id)
         if key is None:
             return None
-        client = AgenTackClient(api_url=self.api_url, api_key=key, timeout=ACCOUNT_TIMEOUT)
+        client = AgenTackClient(api_url=self.api_url, api_key=key, timeout=ACCOUNT_TIMEOUT, app=client_name)
         try:
             account = await asyncio.wait_for(client.get_account(), ACCOUNT_TIMEOUT + 0.5)
             return account_limits_line(account)
@@ -844,15 +844,15 @@ class SignIn:
     async def _account(self, email: str, email_hash: str, client_name: str | None) -> int:
         """The account's id, with a usable AgenTack key stored. A stored key is reused; a
         new one (or a stored one AgenTack no longer accepts) comes from the internal
-        endpoint, which rotates any key the email had. `client_name` only goes to that
-        endpoint, for AgenTack's stats."""
+        endpoint, which rotates any key the email had. `client_name` goes to AgenTack
+        with each of these requests, for its stats."""
         lock = self._email_locks.setdefault(email_hash, asyncio.Lock())
         async with lock:
             now = self.provider.now()
             row = self.store.one("SELECT id FROM accounts WHERE email_hash = ?", email_hash)
             if row is not None:
                 key = self.provider.agentack_key(row["id"])
-                if key is not None and await key_is_valid(self.api_url, key) is not False:
+                if key is not None and await key_is_valid(self.api_url, key, app=client_name) is not False:
                     with self.store.write() as conn:
                         conn.execute("UPDATE accounts SET last_login_at = ? WHERE id = ?", (now, row["id"]))
                     return int(row["id"])

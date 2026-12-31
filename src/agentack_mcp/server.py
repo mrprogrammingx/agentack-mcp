@@ -45,6 +45,7 @@ from agentack_mcp.client import (
     AgenTackError,
     AgenTackTimeoutError,
     account_summary,
+    clean_app_name,
 )
 from agentack_mcp.config import ConfigError, OAuthConfig, load_oauth_config
 from agentack_mcp.crypto import Crypto
@@ -55,6 +56,9 @@ from agentack_mcp.signin import SignIn, client_ip, normalize_email
 from agentack_mcp.store import Store
 
 logger = logging.getLogger("agentack_mcp")
+
+# What the Python SDK sends as clientInfo when an app sets none: not an app's name.
+SDK_DEFAULT_CLIENT_NAME = "mcp"
 
 NAME_RULES = (
     "3 to 30 characters: lowercase letters a-z, digits and hyphens, starting with a letter, "
@@ -414,17 +418,33 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
         )
     server = MCPServer(name="agentack", auth=auth, auth_server_provider=provider)
 
+    async def app_name(ctx: Context, client_id: str | None) -> str | None:
+        """The connected AI app's name, or None: the signed-in app's registered client_name,
+        else the MCP clientInfo name. Never raises: the name must not stop a request."""
+        try:
+            if provider is not None and client_id:
+                registered = await provider.get_client(client_id)
+                if registered is not None and clean_app_name(registered.client_name):
+                    return registered.client_name
+            params = ctx.session.client_params
+            name = params.client_info.name if params is not None else None
+        except Exception:
+            logger.warning("the connected app's name could not be read")
+            return None
+        return None if name == SDK_DEFAULT_CLIENT_NAME else name
+
     async def caller(ctx: Context) -> tuple[Callable[[], AgenTackClient] | None, str | None, str | None, CallToolResult | None]:
         """(make_client, key, token, error): whose key this call uses. stdio: the environment's.
         HTTP: only this request's (a raw key, or the signed-in account's for an OAuth token),
         never the environment's, so nobody can act with someone else's key."""
         headers = ctx.headers
         if headers is None:
-            return AgenTackClient.from_env, getenv(API_KEY_ENV) or None, None, None
+            app = await app_name(ctx, None)
+            return (lambda: AgenTackClient.from_env(app=app)), getenv(API_KEY_ENV) or None, None, None
         bearer = _bearer_key(headers)
         if bearer is None:
             return None, None, None, _result(UNAUTHORIZED_RAW, is_error=True)
-        token = None
+        token = client_id = None
         if provider is not None and not bearer.startswith(RAW_KEY_PREFIX):
             # An OAuth access token (the auth middleware already checked it).
             token = bearer
@@ -432,9 +452,11 @@ def build_server(provider: AgenTackOAuthProvider | None = None) -> MCPServer:
             key = provider.agentack_key(access.account_id) if access and access.account_id is not None else None
             if key is None:
                 return None, None, token, _result(UNAUTHORIZED_OAUTH, is_error=True, token=token)
+            client_id = access.client_id
         else:
             key = bearer
-        return (lambda: AgenTackClient.from_env_with_key(key)), key, token, None
+        app = await app_name(ctx, client_id)
+        return (lambda: AgenTackClient.from_env_with_key(key, app=app)), key, token, None
 
     async def resolve(client: AgenTackClient, wanted: str) -> dict[str, Any] | None:
         """The key's site whose id, name or URL is `wanted` (the API only takes ids)."""
