@@ -1491,3 +1491,22 @@ def test_account_status_with_an_oauth_token(config, clock, mocks):
     for result in (ok, bad):
         dumped = result.model_dump_json()
         assert ACCOUNT_KEY not in dumped and seen["access"] not in dumped
+
+
+@pytest.mark.parametrize(("registered", "sent"), [("Claude", "Claude"), (None, None)])
+def test_signed_in_requests_name_the_registered_app(config, clock, mocks, registered, sent):
+    async def scenario(h):
+        await h.register(client_name=registered)
+        tokens = await h.tokens()
+        await h.tokens()  # signing in again checks the stored key
+        await h.mcp(tokens["access_token"])
+
+    run(config, clock, mocks, scenario)
+
+    for route in (mocks.internal, mocks.account, mocks.check, mocks.publish):
+        assert route.called
+        for c in route.calls:
+            assert c.request.headers["X-AgenTack-Via"] == "mcp"
+            assert c.request.headers.get("X-AgenTack-App") == sent
+    for c in mocks.resend.calls:  # not the AgenTack API
+        assert "X-AgenTack-Via" not in c.request.headers

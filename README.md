@@ -482,6 +482,16 @@ version: 1
 The old address https://coffee-corner.agentack.site/ redirects (301) to the new one for 90 days.
 ```
 
+## What AgenTack is told about the app
+
+Every request to the AgenTack API carries `X-AgenTack-Via: mcp`, so AgenTack can record
+how a site was made. When the connected AI app's name is known, `X-AgenTack-App` carries
+it: the name a signed-in app registered, else the name in the MCP `clientInfo`. It is cut
+to at most 64 printable ASCII characters. Without a name the header is left out, as it
+usually is for a hosted server used with a raw key, where clients on older MCP protocol
+versions don't repeat their name on each request. These two headers say nothing else
+about the person.
+
 ## Site names
 
 Every site lives at its name under agentack.site, for example `https://coffee.agentack.site/`. The tools always show the `url`

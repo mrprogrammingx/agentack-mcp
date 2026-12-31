@@ -21,6 +21,26 @@ DEFAULT_TIMEOUT = 30.0
 API_URL_ENV = "AGENTACK_API_URL"
 API_KEY_ENV = "AGENTACK_API_KEY"
 
+MAX_APP_NAME = 64
+
+
+def clean_app_name(name: object) -> str | None:
+    """An AI app's self-reported name (untrusted text) as a header value: printable ASCII
+    only, single spaces, at most MAX_APP_NAME characters. None when nothing is left."""
+    if not isinstance(name, str):
+        return None
+    printable = "".join(c if " " <= c <= "~" else " " for c in name)
+    return " ".join(printable.split())[:MAX_APP_NAME].rstrip() or None
+
+
+def api_headers(bearer: str, app: str | None = None) -> dict[str, str]:
+    """The headers of every AgenTack API request. X-AgenTack-Via records that the request
+    came through this MCP server; X-AgenTack-App names the AI app, only when known."""
+    headers = {"Authorization": f"Bearer {bearer}", "X-AgenTack-Via": "mcp"}
+    if name := clean_app_name(app):
+        headers["X-AgenTack-App"] = name
+    return headers
+
 
 class AgenTackError(Exception):
     """Base class for every error this client raises."""
@@ -65,12 +85,13 @@ class AgenTackClient:
     api_url: str
     api_key: str
     timeout: float = DEFAULT_TIMEOUT
+    app: str | None = None  # the connected AI app's name, when known
 
     def __repr__(self) -> str:  # never show the key, even in a traceback
         return f"AgenTackClient(api_url={self.api_url!r}, api_key='***', timeout={self.timeout!r})"
 
     @classmethod
-    def from_env(cls, timeout: float = DEFAULT_TIMEOUT) -> AgenTackClient:
+    def from_env(cls, timeout: float = DEFAULT_TIMEOUT, app: str | None = None) -> AgenTackClient:
         """Build a client from AGENTACK_API_URL and AGENTACK_API_KEY."""
         api_url = getenv(API_URL_ENV)
         api_key = getenv(API_KEY_ENV)
@@ -80,15 +101,17 @@ class AgenTackClient:
                 f"missing environment variable(s): {', '.join(missing)}. "
                 "Set them in the MCP server's configuration and restart it."
             )
-        return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout)
+        return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout, app=app)
 
     @classmethod
-    def from_env_with_key(cls, api_key: str, timeout: float = DEFAULT_TIMEOUT) -> AgenTackClient:
+    def from_env_with_key(
+        cls, api_key: str, timeout: float = DEFAULT_TIMEOUT, app: str | None = None
+    ) -> AgenTackClient:
         """Build a client from AGENTACK_API_URL and a key supplied by the caller (not the environment)."""
         api_url = getenv(API_URL_ENV)
         if not api_url:
             raise ConfigError(f"the server is misconfigured: {API_URL_ENV} is not set.")
-        return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout)
+        return cls(api_url=api_url.rstrip("/"), api_key=api_key, timeout=timeout, app=app)
 
     async def _request(self, method: str, path: str, json: dict[str, Any] | None = None) -> httpx.Response:
         try:
@@ -96,7 +119,7 @@ class AgenTackClient:
                 return await http.request(
                     method,
                     f"{self.api_url}{path}",
-                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    headers=api_headers(self.api_key, self.app),
                     json=json,
                 )
         except httpx.TimeoutException as exc:
@@ -308,7 +331,7 @@ async def request_account_key(
         async with httpx.AsyncClient(timeout=timeout) as http:
             response = await http.post(
                 f"{internal_url}/internal/v1/accounts/key",
-                headers={"Authorization": f"Bearer {secret}"},
+                headers=api_headers(secret, client),
                 json=key_request_body(email, client),
             )
     except httpx.HTTPError:
@@ -328,12 +351,12 @@ async def request_account_key(
     raise AccountKeyError(code, response.status_code)
 
 
-async def key_is_valid(api_url: str, key: str, timeout: float = 10.0) -> bool | None:
+async def key_is_valid(api_url: str, key: str, timeout: float = 10.0, app: str | None = None) -> bool | None:
     """GET /v1/sites with the key: True (200), False (401: unknown, revoked or expired), or
     None when the answer says nothing about the key (network error, 5xx, ...)."""
     try:
         async with httpx.AsyncClient(timeout=timeout) as http:
-            response = await http.get(f"{api_url}/v1/sites", headers={"Authorization": f"Bearer {key}"})
+            response = await http.get(f"{api_url}/v1/sites", headers=api_headers(key, app))
     except httpx.HTTPError:
         return None
     if response.status_code == 200:
